@@ -1,0 +1,6 @@
+{
+  "name": "Inkline Studio",
+  "description": "YouTube Whiteboard Storytelling Studio for scripting, sketching, voiceover syncing, and exporting animated whiteboard explainer videos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

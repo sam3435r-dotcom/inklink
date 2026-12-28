@@ -1,0 +1,625 @@
+import {
+  type BoardTheme,
+  type DoodleElement,
+  type DrawSpeed,
+  type ProjectSettings,
+  type Scene,
+} from '../types';
+import { getActiveSceneIndex, splitNarrationToCaption } from './audio';
+
+export const BOARD_PALETTES: Record<
+  BoardTheme,
+  {
+    bg: string;
+    grain: string;
+    defaultInk: string;
+    accentInk: string;
+    tintFill: string;
+    mutedInk: string;
+    captionBg: string;
+    captionText: string;
+    frameBorder: string;
+  }
+> = {
+  white: {
+    bg: '#FFFFFF',
+    grain: 'rgba(15, 23, 42, 0.03)',
+    defaultInk: '#141414',
+    accentInk: '#1D4ED8',
+    tintFill: 'rgba(29, 78, 216, 0.09)',
+    mutedInk: '#64748B',
+    captionBg: 'rgba(24, 24, 27, 0.88)',
+    captionText: '#FFFFFF',
+    frameBorder: '#E4E4E7',
+  },
+  cream: {
+    bg: '#FAF6EE',
+    grain: 'rgba(120, 96, 64, 0.045)',
+    defaultInk: '#1F1B16',
+    accentInk: '#B91C1C',
+    tintFill: 'rgba(185, 28, 28, 0.09)',
+    mutedInk: '#6B6054',
+    captionBg: 'rgba(31, 27, 22, 0.90)',
+    captionText: '#FAF6EE',
+    frameBorder: '#E7DEC8',
+  },
+  chalkboard: {
+    bg: '#1E2A24',
+    grain: 'rgba(255, 255, 255, 0.04)',
+    defaultInk: '#F4F4F0',
+    accentInk: '#FDE047',
+    tintFill: 'rgba(253, 224, 71, 0.14)',
+    mutedInk: '#A3B3AA',
+    captionBg: 'rgba(12, 18, 15, 0.86)',
+    captionText: '#F4F4F0',
+    frameBorder: '#2C3E35',
+  },
+};
+
+export function getEffectiveAccentColor(theme: BoardTheme, markerColor: string): string {
+  if (theme === 'chalkboard') {
+    if (markerColor.toUpperCase() === '#F4F4F0') return '#FDE047';
+    if (markerColor.toUpperCase() === '#FDE047') return '#7DD3FC';
+    return markerColor;
+  }
+  const upper = markerColor.toUpperCase();
+  if (upper === '#141414') return '#1D4ED8';
+  if (upper === '#1D4ED8') return '#B91C1C';
+  if (upper === '#B91C1C') return '#1D4ED8';
+  if (upper === '#0F766E') return '#D97706';
+  return '#1D4ED8';
+}
+
+export function getEffectivePrimaryColor(theme: BoardTheme, markerColor: string): string {
+  if (theme === 'chalkboard') {
+    const upper = markerColor.toUpperCase();
+    if (upper === '#141414' || upper === '#1D4ED8' || upper === '#0F766E') {
+      return '#F4F4F0';
+    }
+    return markerColor;
+  }
+  const upper = markerColor.toUpperCase();
+  if (upper === '#F4F4F0' || upper === '#FDE047') return '#141414';
+  return markerColor;
+}
+
+interface SampledPrimitive {
+  el: DoodleElement;
+  points: Array<{ x: number; y: number }>;
+  length: number;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+let hiddenSvg: SVGSVGElement | null = null;
+
+function ensureHiddenSvg(): SVGSVGElement {
+  if (!hiddenSvg) {
+    hiddenSvg = document.createElementNS(SVG_NS, 'svg');
+    hiddenSvg.setAttribute('width', '0');
+    hiddenSvg.setAttribute('height', '0');
+    hiddenSvg.style.position = 'absolute';
+    hiddenSvg.style.left = '-9999px';
+    hiddenSvg.style.pointerEvents = 'none';
+    document.body.appendChild(hiddenSvg);
+  }
+  return hiddenSvg;
+}
+
+const geometryCache = new Map<string, SampledPrimitive[]>();
+
+function samplePolylinePoints(pointsStr: string): Array<{ x: number; y: number }> {
+  const nums = pointsStr
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number)
+    .filter((n) => Number.isFinite(n));
+  const pts: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    pts.push({ x: nums[i], y: nums[i + 1] });
+  }
+  return pts;
+}
+
+function calcPolylineLength(pts: Array<{ x: number; y: number }>): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) {
+    len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  }
+  return len;
+}
+
+function sampleElement(el: DoodleElement): SampledPrimitive {
+  if (el.type === 'text') {
+    return {
+      el,
+      points: [{ x: el.x, y: el.y }],
+      length: Math.max(40, el.text.length * (el.size ?? 22) * 0.55),
+    };
+  }
+
+  if (el.type === 'line') {
+    const pts = [
+      { x: el.x1, y: el.y1 },
+      { x: el.x2, y: el.y2 },
+    ];
+    return { el, points: pts, length: Math.max(10, calcPolylineLength(pts)) };
+  }
+
+  if (el.type === 'polyline') {
+    const pts = samplePolylinePoints(el.points);
+    return { el, points: pts, length: Math.max(10, calcPolylineLength(pts)) };
+  }
+
+  if (el.type === 'circle') {
+    const steps = 40;
+    const pts: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i <= steps; i++) {
+      const a = -Math.PI / 2 + (i / steps) * Math.PI * 2;
+      pts.push({ x: el.cx + Math.cos(a) * el.r, y: el.cy + Math.sin(a) * el.r });
+    }
+    return { el, points: pts, length: Math.max(20, 2 * Math.PI * el.r) };
+  }
+
+  if (el.type === 'ellipse') {
+    const steps = 44;
+    const pts: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i <= steps; i++) {
+      const a = -Math.PI / 2 + (i / steps) * Math.PI * 2;
+      pts.push({ x: el.cx + Math.cos(a) * el.rx, y: el.cy + Math.sin(a) * el.ry });
+    }
+    return { el, points: pts, length: Math.max(20, calcPolylineLength(pts)) };
+  }
+
+  if (el.type === 'rect') {
+    const r = Math.min(el.rx ?? 0, el.width / 2, el.height / 2);
+    const pts: Array<{ x: number; y: number }> = [];
+    const { x, y, width: w, height: h } = el;
+    pts.push({ x: x + r, y });
+    pts.push({ x: x + w - r, y });
+    if (r > 0) pts.push({ x: x + w, y: y + r });
+    pts.push({ x: x + w, y: y + h - r });
+    if (r > 0) pts.push({ x: x + w - r, y: y + h });
+    pts.push({ x: x + r, y: y + h });
+    if (r > 0) pts.push({ x, y: y + h - r });
+    pts.push({ x, y: y + r });
+    pts.push({ x: x + r, y });
+    return { el, points: pts, length: Math.max(20, calcPolylineLength(pts)) };
+  }
+
+  // path element: sample accurately using native SVGPathElement
+  try {
+    const svg = ensureHiddenSvg();
+    const pathEl = document.createElementNS(SVG_NS, 'path');
+    pathEl.setAttribute('d', el.d);
+    svg.appendChild(pathEl);
+    const totalLen = pathEl.getTotalLength();
+    const steps = Math.min(96, Math.max(12, Math.ceil(totalLen / 10)));
+    const pts: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i <= steps; i++) {
+      const p = pathEl.getPointAtLength((i / steps) * totalLen);
+      pts.push({ x: p.x, y: p.y });
+    }
+    svg.removeChild(pathEl);
+    return { el, points: pts, length: Math.max(12, totalLen) };
+  } catch {
+    return { el, points: [], length: 20 };
+  }
+}
+
+function getScenePrimitives(scene: Scene): SampledPrimitive[] {
+  const els = scene.doodle?.elements ?? [];
+  const key = `${scene.id}:${els.length}:${JSON.stringify(els)}`;
+  const cached = geometryCache.get(key);
+  if (cached) return cached;
+  const sampled = els.map(sampleElement);
+  if (geometryCache.size > 60) geometryCache.clear();
+  geometryCache.set(key, sampled);
+  return sampled;
+}
+
+const imageCache = new Map<string, HTMLImageElement>();
+
+function getLoadedImage(dataUrl: string): HTMLImageElement | null {
+  const existing = imageCache.get(dataUrl);
+  if (existing) return existing.complete ? existing : null;
+  const img = new Image();
+  img.src = dataUrl;
+  imageCache.set(dataUrl, img);
+  return null;
+}
+
+function drawBoardBackground(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  theme: BoardTheme
+): void {
+  const palette = BOARD_PALETTES[theme];
+  ctx.fillStyle = palette.bg;
+  ctx.fillRect(0, 0, width, height);
+
+  if (theme === 'white') {
+    // Crisp ultra-subtle drafting dot grid
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.055)';
+    const gap = Math.max(24, Math.round(width / 32));
+    for (let gx = gap; gx < width; gx += gap) {
+      for (let gy = gap; gy < height; gy += gap) {
+        ctx.fillRect(gx, gy, 1.5, 1.5);
+      }
+    }
+  } else if (theme === 'cream') {
+    // Soft warm paper grain streaks
+    const grad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.45,
+      width * 0.1,
+      width * 0.5,
+      height * 0.5,
+      width * 0.72
+    );
+    grad.addColorStop(0, 'rgba(255, 252, 245, 0.5)');
+    grad.addColorStop(1, 'rgba(180, 155, 120, 0.08)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+  } else {
+    // Chalkboard dusty vignette
+    const grad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.45,
+      width * 0.08,
+      width * 0.5,
+      height * 0.5,
+      width * 0.7
+    );
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.055)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0.28)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 6; i++) {
+      ctx.beginPath();
+      ctx.moveTo(width * (0.08 + i * 0.15), height * 0.1);
+      ctx.lineTo(width * (0.14 + i * 0.14), height * 0.85);
+      ctx.stroke();
+    }
+  }
+}
+
+function drawPenCursor(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  theme: BoardTheme,
+  accentColor: string
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Soft shadow underneath pen
+  ctx.fillStyle = theme === 'chalkboard' ? 'rgba(0,0,0,0.35)' : 'rgba(0,0,0,0.12)';
+  ctx.beginPath();
+  ctx.ellipse(6, 5, 10, 4, 0.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.rotate(-Math.PI / 4);
+  if (theme === 'chalkboard') {
+    // Chalk stick
+    ctx.fillStyle = '#F8FAFC';
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(2, -5.5, 42, 11, 3);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Whiteboard marker barrel
+    ctx.fillStyle = '#18181B';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(9, -3.2);
+    ctx.lineTo(9, 3.2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = accentColor;
+    ctx.fillRect(9, -4.5, 11, 9);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#27272A';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(20, -6.5, 46, 13, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = accentColor;
+    ctx.fillRect(58, -6.5, 8, 13);
+  }
+  ctx.restore();
+}
+
+function getDrawFraction(sceneProgress: number, drawSpeed: DrawSpeed): number {
+  if (drawSpeed === 'instant') return 1;
+  const finishAt = drawSpeed === 'fast' ? 0.38 : 0.68;
+  return Math.max(0, Math.min(1, sceneProgress / finishAt));
+}
+
+function wrapText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const words = text.split(/\s+/);
+  const lines: string[] = [];
+  let line = '';
+  for (const word of words) {
+    const test = line ? `${line} ${word}` : word;
+    if (ctx.measureText(test).width > maxWidth && line) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+export function renderWhiteboardFrame(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scenes: Scene[],
+  currentTime: number,
+  settings: ProjectSettings
+): void {
+  const { boardTheme, markerColor, showCaptions, showTextCue, showPenCursor, drawSpeed } = settings;
+  const palette = BOARD_PALETTES[boardTheme];
+  const primaryInk = getEffectivePrimaryColor(boardTheme, markerColor);
+  const accentInk = getEffectiveAccentColor(boardTheme, markerColor);
+
+  drawBoardBackground(ctx, width, height, boardTheme);
+
+  if (scenes.length === 0) {
+    ctx.fillStyle = palette.mutedInk;
+    ctx.font = `500 ${Math.round(height * 0.04)}px "DM Sans", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('Generate or add a scene to preview your whiteboard', width / 2, height / 2);
+    return;
+  }
+
+  const sceneIdx = getActiveSceneIndex(scenes, currentTime);
+  const scene = scenes[sceneIdx];
+  const sceneDur = Math.max(0.5, scene.endTime - scene.startTime);
+  const rawProgress = Math.max(0, Math.min(1, (currentTime - scene.startTime) / sceneDur));
+  const drawProgress = getDrawFraction(rawProgress, drawSpeed);
+
+  const scaleX = width / 800;
+  const scaleY = height / 450;
+  const scale = Math.min(scaleX, scaleY);
+  const offsetX = (width - 800 * scale) / 2;
+  const offsetY = (height - 450 * scale) / 2;
+
+  ctx.save();
+  ctx.translate(offsetX, offsetY);
+  ctx.scale(scale, scale);
+
+  // Subtle scene index corner mark
+  ctx.fillStyle = palette.mutedInk;
+  ctx.globalAlpha = 0.45;
+  ctx.font = '500 13px "IBM Plex Mono", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`${String(sceneIdx + 1).padStart(2, '0')} / ${String(scenes.length).padStart(2, '0')}`, 28, 32);
+  ctx.globalAlpha = 1;
+
+  // On-screen text cue at top right/center
+  if (showTextCue && scene.textCue) {
+    const cueAlpha = Math.min(1, drawProgress * 3.5);
+    ctx.save();
+    ctx.globalAlpha = cueAlpha;
+    ctx.font = '700 28px "Patrick Hand", "DM Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = primaryInk;
+    ctx.fillText(scene.textCue.toUpperCase(), 400, 42);
+    // Hand-drawn accent underline
+    const textW = Math.min(540, ctx.measureText(scene.textCue.toUpperCase()).width + 18);
+    ctx.strokeStyle = accentInk;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(400 - (textW / 2) * cueAlpha, 50);
+    ctx.quadraticCurveTo(400, 53, 400 + (textW / 2) * cueAlpha, 49);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  let penTip: { x: number; y: number } | null = null;
+
+  if (scene.customImageDataUrl) {
+    const img = getLoadedImage(scene.customImageDataUrl);
+    if (img) {
+      const boxX = 110;
+      const boxY = 66;
+      const boxW = 580;
+      const boxH = 290;
+      const imgAspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+      let dw = boxW;
+      let dh = dw / imgAspect;
+      if (dh > boxH) {
+        dh = boxH;
+        dw = dh * imgAspect;
+      }
+      const dx = boxX + (boxW - dw) / 2;
+      const dy = boxY + (boxH - dh) / 2;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(dx, dy, dw * drawProgress, dh);
+      ctx.clip();
+      if (boardTheme === 'chalkboard') {
+        ctx.filter = 'invert(1) contrast(1.15)';
+        ctx.globalCompositeOperation = 'screen';
+      } else {
+        ctx.globalCompositeOperation = 'multiply';
+      }
+      ctx.drawImage(img, dx, dy, dw, dh);
+      ctx.restore();
+
+      if (showPenCursor && drawProgress > 0.01 && drawProgress < 0.99) {
+        penTip = { x: dx + dw * drawProgress, y: dy + dh * (0.45 + Math.sin(drawProgress * 28) * 0.28) };
+      }
+    }
+  } else {
+    // Progressive vector doodle stroke animation
+    const primitives = getScenePrimitives(scene);
+    const totalLength = primitives.reduce((sum, p) => sum + p.length, 0);
+    let remaining = totalLength * drawProgress;
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (const prim of primitives) {
+      if (remaining <= 0) break;
+      const el = prim.el;
+      const fraction = Math.min(1, remaining / Math.max(1, prim.length));
+      remaining -= prim.length;
+
+      const strokeCol = el.accent ? accentInk : primaryInk;
+
+      if (el.type === 'text') {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, fraction * 1.4);
+        ctx.fillStyle = strokeCol;
+        ctx.font = `700 ${el.size ?? 22}px "Patrick Hand", "DM Sans", sans-serif`;
+        ctx.textAlign = el.anchor === 'start' ? 'left' : el.anchor === 'end' ? 'right' : 'center';
+        const visibleChars = Math.ceil(el.text.length * fraction);
+        ctx.fillText(el.text.slice(0, visibleChars), el.x, el.y);
+        ctx.restore();
+        if (fraction < 1 && showPenCursor) {
+          penTip = { x: el.x + (visibleChars * 7 - el.text.length * 3.5), y: el.y - 6 };
+        }
+        continue;
+      }
+
+      const pts = prim.points;
+      if (pts.length < 2) continue;
+
+      const hasFill = 'fill' in el && el.fill && el.fill !== 'none';
+      const sw = el.strokeWidth ?? 3.4;
+
+      // Draw fill smoothly once stroke almost closes
+      if (hasFill && fraction > 0.72) {
+        const fillAlpha = (fraction - 0.72) / 0.28;
+        ctx.save();
+        ctx.globalAlpha = fillAlpha;
+        ctx.fillStyle =
+          el.fill === 'solid'
+            ? strokeCol
+            : el.accent
+              ? boardTheme === 'chalkboard'
+                ? 'rgba(253, 224, 71, 0.18)'
+                : palette.tintFill
+              : boardTheme === 'chalkboard'
+                ? 'rgba(255, 255, 255, 0.08)'
+                : 'rgba(24, 24, 27, 0.055)';
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Stroke progressive path segment
+      ctx.save();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = sw;
+      if ((el.type === 'line' || el.type === 'path') && el.dashed) {
+        ctx.setLineDash([9, 7]);
+      } else {
+        ctx.setLineDash([]);
+      }
+
+      ctx.beginPath();
+      const targetLen = prim.length * fraction;
+      let walked = 0;
+      ctx.moveTo(pts[0].x, pts[0].y);
+      let tipX = pts[0].x;
+      let tipY = pts[0].y;
+
+      for (let i = 1; i < pts.length; i++) {
+        const segLen = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+        if (walked + segLen <= targetLen || fraction >= 0.999) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+          walked += segLen;
+          tipX = pts[i].x;
+          tipY = pts[i].y;
+        } else {
+          const t = Math.max(0, Math.min(1, (targetLen - walked) / Math.max(0.001, segLen)));
+          tipX = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t;
+          tipY = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t;
+          ctx.lineTo(tipX, tipY);
+          break;
+        }
+      }
+      ctx.stroke();
+
+      // Subtle chalkboard dust halo
+      if (boardTheme === 'chalkboard') {
+        ctx.globalAlpha = 0.2;
+        ctx.lineWidth = sw + 2.5;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      if (fraction < 1 && showPenCursor) {
+        penTip = { x: tipX, y: tipY };
+      }
+    }
+  }
+
+  if (penTip && showPenCursor && drawProgress < 0.99) {
+    drawPenCursor(ctx, penTip.x, penTip.y, boardTheme, accentInk);
+  }
+
+  // Live captions overlay cleanly seated inside bottom margin
+  if (showCaptions && scene.narration) {
+    const caption = splitNarrationToCaption(scene.narration, rawProgress);
+    if (caption) {
+      ctx.save();
+      ctx.font = '500 18px "DM Sans", sans-serif';
+      const lines = wrapText(ctx, caption, 660).slice(0, 2);
+      const lineH = 24;
+      const boxH = lines.length * lineH + 16;
+      const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), 120);
+      const boxW = Math.min(720, maxLineW + 36);
+      const boxX = (800 - boxW) / 2;
+      const boxY = 432 - boxH;
+
+      ctx.fillStyle = palette.captionBg;
+      ctx.beginPath();
+      ctx.roundRect(boxX, boxY, boxW, boxH, 8);
+      ctx.fill();
+
+      ctx.fillStyle = palette.captionText;
+      ctx.textAlign = 'center';
+      lines.forEach((line, i) => {
+        ctx.fillText(line, 400, boxY + 25 + i * lineH);
+      });
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+
+  // Gentle wipe fade at the very end of a scene transitioning to the next
+  if (sceneIdx < scenes.length - 1 && rawProgress > 0.955) {
+    const fade = (rawProgress - 0.955) / 0.045;
+    ctx.fillStyle = palette.bg;
+    ctx.globalAlpha = fade * 0.85;
+    ctx.fillRect(0, 0, width, height);
+    ctx.globalAlpha = 1;
+  }
+}
