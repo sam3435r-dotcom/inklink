@@ -1,4 +1,5 @@
 import { type DoodleElement, type SceneDoodle } from '../types';
+import { tryComposeNarrativeScene } from './narrativeSceneBuilder';
 
 type MotifKey =
   | 'person'
@@ -550,7 +551,7 @@ function findMatchingMotifs(text: string, preferStickFigures: boolean): MotifDef
 
 function splitIntoClauses(desc: string): string[] {
   const raw = desc
-    .split(/\s*(?:->|→|\bvs\.?\b|\bversus\b|\bthen\b|\band then\b|\bwhile\b|;|\|)\s*/i)
+    .split(/\s*(?:->|→|\bvs\.?\b|\bversus\b|\bthen\b|\band then\b|;|\|)\s*/i)
     .map((s) => s.trim())
     .filter((s) => s.length >= 3);
   return raw.slice(0, 3);
@@ -585,6 +586,13 @@ export function composeSketchFromDescription(
   const labels = extractLabels(primaryText);
   const clauses = splitIntoClauses(primaryText);
   const matched = findMatchingMotifs(source, preferStickFigures);
+
+  // Layout 0: Real multi-layer narrative scene (characters, muscular/hair/beard/glasses/hat,
+  // hands holding phone/laptop/coffee/book/dumbbell, inside car/room/gym/street/nature)
+  if (!preferDiagram) {
+    const narrative = tryComposeNarrativeScene(primaryText);
+    if (narrative) return narrative;
+  }
 
   const elements: DoodleElement[] = [];
 

@@ -644,8 +644,8 @@ export function renderWhiteboardFrame(
     primitives = getTracedImagePrimitives(scene.customImageDataUrl, uploadedImg, desiredDetail);
   }
 
-  // If user enabled "Blend Photo", gently fade in original photo shading AFTER outlines finish drawing
-  const strokeEndFrac = scene.customImageBlend && uploadedImg ? 0.78 : 1;
+  // If user enabled "Blend Photo", wait until 100% of outlines finish (+ brief beat) before fading photo in
+  const strokeEndFrac = scene.customImageBlend && uploadedImg ? 0.8 : 1;
   const strokeProgress = Math.max(0, Math.min(1, drawProgress / strokeEndFrac));
 
   if (primitives.length > 0) {
@@ -756,9 +756,9 @@ export function renderWhiteboardFrame(
     }
   }
 
-  // Optional full-clarity photo reveal after traced outlines finish drawing
-  if (scene.customImageBlend && uploadedImg && drawProgress > 0.72) {
-    const t = Math.min(1, (drawProgress - 0.72) / 0.28);
+  // Optional full-clarity photo reveal strictly AFTER 100% of traced outlines finish drawing
+  if (scene.customImageBlend && uploadedImg && drawProgress > 0.82) {
+    const t = Math.min(1, (drawProgress - 0.82) / 0.16);
     const fadeAlpha = t * t * (3 - 2 * t) * 0.98;
     const imgAspect = uploadedImg.naturalWidth / Math.max(1, uploadedImg.naturalHeight);
     let dw = TRACE_BOX.width;

@@ -191,7 +191,7 @@ function smoothPoints(pts: Point[]): Point[] {
  * matching the crisp visual quality of hand-drawn sample doodles.
  */
 function pointsToSmoothSvgPath(pts: Point[]): string {
-  const r = (n: number) => Math.round(n * 10) / 10;
+  const r = (n: number) => Math.round(n);
   if (pts.length === 2) {
     return `M${r(pts[0].x)} ${r(pts[0].y)}L${r(pts[1].x)} ${r(pts[1].y)}`;
   }
@@ -475,7 +475,7 @@ export function traceImageElementToDoodle(
   const offX = TRACE_BOX.x + (TRACE_BOX.width - gw * scale) / 2;
   const offY = TRACE_BOX.y + (TRACE_BOX.height - gh * scale) / 2;
 
-  const minLen = detail === 'detailed' ? 5 : detail === 'light' ? 11 : 7;
+  const minLen = detail === 'detailed' ? 3 : detail === 'light' ? 8 : 5;
   const rdpEps = detail === 'detailed' ? 0.95 : detail === 'light' ? 1.85 : 1.35;
   const rawContours: RawContour[] = [];
 
@@ -558,7 +558,7 @@ export function traceImageElementToDoodle(
   }
 
   // Keep the cleanest, highest-signal strokes within a crisp budget
-  const maxStrokes = detail === 'detailed' ? 620 : detail === 'light' ? 200 : 360;
+  const maxStrokes = detail === 'detailed' ? 1200 : detail === 'light' ? 320 : 720;
   const kept = rawContours.sort((a, b) => b.score - a.score).slice(0, maxStrokes);
   const ordered = orderContoursForDrawing(kept);
 
