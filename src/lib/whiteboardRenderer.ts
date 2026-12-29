@@ -4,6 +4,8 @@ import {
   type DrawSpeed,
   type ProjectSettings,
   type Scene,
+  type VideoClipMeta,
+  type VoiceoverMeta,
 } from '../types';
 import { getActiveSceneIndex, splitNarrationToCaption } from './audio';
 
@@ -340,10 +342,111 @@ function drawPenCursor(
   ctx.restore();
 }
 
-function getDrawFraction(sceneProgress: number, drawSpeed: DrawSpeed): number {
+/**
+ * Computes progressive 0..1 fraction driven by actual voiceover speech energy
+ * inside [sceneStart, sceneEnd]. During spoken syllables the stroke advances
+ * rapidly; during silent breaths/pauses it naturally holds on the board.
+ */
+export function getVoiceSyncedProgress(
+  sceneStart: number,
+  sceneEnd: number,
+  currentTime: number,
+  voiceover?: VoiceoverMeta
+): number | null {
+  if (!voiceover || !voiceover.peaks || voiceover.peaks.length === 0 || voiceover.duration <= 0) {
+    return null;
+  }
+  const dur = Math.max(0.2, sceneEnd - sceneStart);
+  const t = Math.max(sceneStart, Math.min(sceneEnd, currentTime));
+  const peaks = voiceover.peaks;
+  const n = peaks.length;
+
+  const startIdx = Math.max(0, Math.min(n - 1, Math.floor((sceneStart / voiceover.duration) * n)));
+  const endIdx = Math.max(startIdx + 1, Math.min(n, Math.ceil((sceneEnd / voiceover.duration) * n)));
+  const sliceCount = Math.max(1, endIdx - startIdx);
+
+  // Build speech weights: above gentle noise floor -> strong drawing velocity
+  const noiseFloor = 0.08;
+  const weights: number[] = [];
+  let totalWeight = 0;
+  for (let i = startIdx; i < endIdx; i++) {
+    const p = peaks[i] ?? 0;
+    const w = p > noiseFloor ? Math.pow(p - noiseFloor, 0.72) + 0.08 : 0.04;
+    weights.push(w);
+    totalWeight += w;
+  }
+  if (totalWeight <= 0.001) return null;
+
+  // Finish drawing slightly before the last ~6% of speech so viewers absorb the finished doodle
+  const rawFrac = (t - sceneStart) / dur;
+  const scaledPos = Math.min(sliceCount, (rawFrac / 0.94) * sliceCount);
+  const fullSteps = Math.floor(scaledPos);
+  const rem = scaledPos - fullSteps;
+
+  let acc = 0;
+  for (let j = 0; j < fullSteps && j < weights.length; j++) {
+    acc += weights[j];
+  }
+  if (fullSteps < weights.length) {
+    acc += weights[fullSteps] * rem;
+  }
+  return Math.max(0, Math.min(1, acc / totalWeight));
+}
+
+function getDrawFraction(
+  sceneProgress: number,
+  drawSpeed: DrawSpeed,
+  voiceSyncedProgress: number | null
+): number {
   if (drawSpeed === 'instant') return 1;
+  if (drawSpeed === 'voice-sync') {
+    if (voiceSyncedProgress !== null) return voiceSyncedProgress;
+    // Fallback when no audio peaks exist yet: pace smoothly across most of the scene
+    return Math.max(0, Math.min(1, sceneProgress / 0.85));
+  }
   const finishAt = drawSpeed === 'fast' ? 0.38 : 0.68;
   return Math.max(0, Math.min(1, sceneProgress / finishAt));
+}
+
+function drawVideoCover(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  radius = 0
+): void {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return;
+  const srcRatio = vw / vh;
+  const dstRatio = dw / Math.max(1, dh);
+  let sx = 0;
+  let sy = 0;
+  let sw = vw;
+  let sh = vh;
+  if (srcRatio > dstRatio) {
+    sw = vh * dstRatio;
+    sx = (vw - sw) / 2;
+  } else {
+    sh = vw / dstRatio;
+    sy = (vh - sh) / 2;
+  }
+  ctx.save();
+  if (radius > 0) {
+    ctx.beginPath();
+    ctx.roundRect(dx, dy, dw, dh, radius);
+    ctx.clip();
+  }
+  ctx.drawImage(video, sx, sy, sw, sh, dx, dy, dw, dh);
+  ctx.restore();
+}
+
+export interface WhiteboardRenderExtras {
+  voiceover?: VoiceoverMeta;
+  clipVideoEl?: HTMLVideoElement | null;
+  clipMeta?: VideoClipMeta;
 }
 
 function wrapText(
@@ -373,12 +476,26 @@ export function renderWhiteboardFrame(
   height: number,
   scenes: Scene[],
   currentTime: number,
-  settings: ProjectSettings
+  settings: ProjectSettings,
+  extras?: WhiteboardRenderExtras
 ): void {
   const { boardTheme, markerColor, showCaptions, showTextCue, showPenCursor, drawSpeed } = settings;
   const palette = BOARD_PALETTES[boardTheme];
   const primaryInk = getEffectivePrimaryColor(boardTheme, markerColor);
   const accentInk = getEffectiveAccentColor(boardTheme, markerColor);
+
+  const clipMeta = extras?.clipMeta;
+  const clipVideo = extras?.clipVideoEl ?? null;
+  const isClipActive = Boolean(
+    clipMeta &&
+      clipVideo &&
+      clipVideo.readyState >= 2 &&
+      currentTime >= clipMeta.startTime &&
+      currentTime <= clipMeta.endTime
+  );
+  const isSplitLeft = isClipActive && clipMeta?.mode === 'split-left';
+  const isSplitRight = isClipActive && clipMeta?.mode === 'split-right';
+  const isCutaway = isClipActive && clipMeta?.mode === 'cutaway';
 
   drawBoardBackground(ctx, width, height, boardTheme);
 
@@ -394,25 +511,48 @@ export function renderWhiteboardFrame(
   const scene = scenes[sceneIdx];
   const sceneDur = Math.max(0.5, scene.endTime - scene.startTime);
   const rawProgress = Math.max(0, Math.min(1, (currentTime - scene.startTime) / sceneDur));
-  const drawProgress = getDrawFraction(rawProgress, drawSpeed);
+  const voiceProgress = getVoiceSyncedProgress(
+    scene.startTime,
+    scene.endTime,
+    currentTime,
+    extras?.voiceover
+  );
+  const drawProgress = getDrawFraction(rawProgress, drawSpeed, voiceProgress);
+  const captionProgress =
+    drawSpeed === 'voice-sync' && voiceProgress !== null ? voiceProgress : rawProgress;
 
-  const scaleX = width / 800;
-  const scaleY = height / 450;
-  const scale = Math.min(scaleX, scaleY);
-  const offsetX = (width - 800 * scale) / 2;
-  const offsetY = (height - 450 * scale) / 2;
+  // If full cutaway external video clip is active, fill the frame first
+  if (isCutaway && clipVideo) {
+    drawVideoCover(ctx, clipVideo, 0, 0, width, height, 0);
+  } else {
+    // Compute whiteboard viewport rect (full width normally, or half width when split-screen)
+    const wbX = isSplitLeft ? width * 0.5 : 0;
+    const wbW = isSplitLeft || isSplitRight ? width * 0.5 : width;
+    const scaleX = wbW / 800;
+    const scaleY = height / 450;
+    const scale = Math.min(scaleX, scaleY);
+    const offsetX = wbX + (wbW - 800 * scale) / 2;
+    const offsetY = (height - 450 * scale) / 2;
 
-  ctx.save();
-  ctx.translate(offsetX, offsetY);
-  ctx.scale(scale, scale);
+    if (isSplitLeft || isSplitRight) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(wbX, 0, wbW, height);
+      ctx.clip();
+      drawBoardBackground(ctx, width, height, boardTheme);
+    }
 
-  // Subtle scene index corner mark
-  ctx.fillStyle = palette.mutedInk;
-  ctx.globalAlpha = 0.45;
-  ctx.font = '500 13px "IBM Plex Mono", monospace';
-  ctx.textAlign = 'left';
-  ctx.fillText(`${String(sceneIdx + 1).padStart(2, '0')} / ${String(scenes.length).padStart(2, '0')}`, 28, 32);
-  ctx.globalAlpha = 1;
+    ctx.save();
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scale, scale);
+
+    // Subtle scene index corner mark
+    ctx.fillStyle = palette.mutedInk;
+    ctx.globalAlpha = 0.45;
+    ctx.font = '500 13px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${String(sceneIdx + 1).padStart(2, '0')} / ${String(scenes.length).padStart(2, '0')}`, 28, 32);
+    ctx.globalAlpha = 1;
 
   // On-screen text cue at top right/center
   if (showTextCue && scene.textCue) {
@@ -584,11 +724,63 @@ export function renderWhiteboardFrame(
     drawPenCursor(ctx, penTip.x, penTip.y, boardTheme, accentInk);
   }
 
-  // Live captions overlay cleanly seated inside bottom margin
-  if (showCaptions && scene.narration) {
-    const caption = splitNarrationToCaption(scene.narration, rawProgress);
-    if (caption) {
+    // Close whiteboard transform (+ split clip)
+    ctx.restore();
+    if (isSplitLeft || isSplitRight) {
+      ctx.restore();
+      const vidX = isSplitLeft ? 0 : width * 0.5;
+      drawVideoCover(ctx, clipVideo!, vidX, 0, width * 0.5, height, 0);
+      // Clean hairline divider between split clip and whiteboard
+      ctx.fillStyle = boardTheme === 'chalkboard' ? 'rgba(255,255,255,0.22)' : 'rgba(24,24,27,0.18)';
+      ctx.fillRect(width * 0.5 - 1.5, 0, 3, height);
+    } else if (isClipActive && clipMeta && clipMeta.mode === 'pip' && clipVideo) {
+      const margin = Math.round(width * 0.028);
+      const scaleFactor =
+        clipMeta.pipScale === 'sm' ? 0.22 : clipMeta.pipScale === 'lg' ? 0.36 : 0.29;
+      const pipW = Math.round(width * scaleFactor);
+      const pipH = Math.round(pipW * (9 / 16));
+      const px =
+        clipMeta.pipCorner === 'bl' || clipMeta.pipCorner === 'tl'
+          ? margin
+          : width - pipW - margin;
+      const py =
+        clipMeta.pipCorner === 'tl' || clipMeta.pipCorner === 'tr'
+          ? margin
+          : height - pipH - margin - (showCaptions ? Math.round(height * 0.11) : 0);
+      const rad = Math.max(10, Math.round(width * 0.012));
+
       ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.28)';
+      ctx.shadowBlur = Math.round(width * 0.016);
+      ctx.shadowOffsetY = Math.round(width * 0.004);
+      ctx.fillStyle = '#09090B';
+      ctx.beginPath();
+      ctx.roundRect(px, py, pipW, pipH, rad);
+      ctx.fill();
+      ctx.restore();
+
+      drawVideoCover(ctx, clipVideo, px, py, pipW, pipH, rad);
+
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+      ctx.lineWidth = Math.max(2, width * 0.0025);
+      ctx.beginPath();
+      ctx.roundRect(px, py, pipW, pipH, rad);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Live captions overlay cleanly seated inside bottom margin across ALL modes (including cutaway!)
+  if (showCaptions && scene.narration) {
+    const caption = splitNarrationToCaption(scene.narration, captionProgress);
+    if (caption) {
+      const capScale = Math.min(width / 800, height / 450);
+      const capOffX = (width - 800 * capScale) / 2;
+      const capOffY = (height - 450 * capScale) / 2;
+      ctx.save();
+      ctx.translate(capOffX, capOffY);
+      ctx.scale(capScale, capScale);
       ctx.font = '500 18px "DM Sans", sans-serif';
       const lines = wrapText(ctx, caption, 660).slice(0, 2);
       const lineH = 24;
@@ -612,10 +804,8 @@ export function renderWhiteboardFrame(
     }
   }
 
-  ctx.restore();
-
   // Gentle wipe fade at the very end of a scene transitioning to the next
-  if (sceneIdx < scenes.length - 1 && rawProgress > 0.955) {
+  if (!isCutaway && sceneIdx < scenes.length - 1 && rawProgress > 0.955) {
     const fade = (rawProgress - 0.955) / 0.045;
     ctx.fillStyle = palette.bg;
     ctx.globalAlpha = fade * 0.85;

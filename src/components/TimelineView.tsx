@@ -19,7 +19,13 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { type BackgroundMusicMeta, type Scene, type VideoProject } from '../types';
+import {
+  type BackgroundMusicMeta,
+  type Scene,
+  type VideoClipMeta,
+  type VideoProject,
+  type VoiceoverTuneSettings,
+} from '../types';
 import {
   decodeAudioPeaks,
   distributeScenesEvenly,
@@ -30,6 +36,8 @@ import {
 } from '../lib/audio';
 import { type SpeechVoiceOption } from '../lib/speech';
 import { DoodleSvg } from './DoodleSvg';
+import { VideoClipPanel } from './VideoClipPanel';
+import { VoiceoverTunerPanel } from './VoiceoverTunerPanel';
 
 interface TimelineViewProps {
   project: VideoProject;
@@ -48,9 +56,20 @@ interface TimelineViewProps {
   onSetPlaybackRate: (rate: number) => void;
   onAttachAudio: (blob: Blob, fileName: string, duration: number, peaks: number[]) => Promise<void>;
   onRemoveAudio: () => Promise<void>;
+  onLoadRawVoiceover: () => Promise<Blob | null>;
+  onApplyTunedVoiceover: (
+    blob: Blob,
+    duration: number,
+    peaks: number[],
+    tune: VoiceoverTuneSettings
+  ) => Promise<void>;
+  onRevertVoiceover: () => Promise<void>;
   onAttachMusic: (blob: Blob, fileName: string, duration: number) => Promise<void>;
   onUpdateMusic: (patch: Partial<BackgroundMusicMeta>) => void;
   onRemoveMusic: () => Promise<void>;
+  onAttachClip: (blob: Blob, fileName: string, duration: number) => Promise<void>;
+  onUpdateClip: (patch: Partial<VideoClipMeta>) => void;
+  onRemoveClip: () => Promise<void>;
   onSetVoiceoverVolume: (volume: number) => void;
   onToggleDraftSpeech: (enabled: boolean) => void;
   onSetDraftSpeechVoice: (voiceURI: string) => void;
@@ -83,9 +102,15 @@ export function TimelineView({
   onSetPlaybackRate,
   onAttachAudio,
   onRemoveAudio,
+  onLoadRawVoiceover,
+  onApplyTunedVoiceover,
+  onRevertVoiceover,
   onAttachMusic,
   onUpdateMusic,
   onRemoveMusic,
+  onAttachClip,
+  onUpdateClip,
+  onRemoveClip,
   onSetVoiceoverVolume,
   onToggleDraftSpeech,
   onSetDraftSpeechVoice,
@@ -665,6 +690,60 @@ export function TimelineView({
             <div className="absolute -top-0.5 -left-[5px] h-2.5 w-3 rounded-b-sm bg-zinc-900" />
           </div>
         </div>
+
+        {/* Dedicated External Video Clip Track Lane */}
+        {project.videoClip && (
+          <div className="relative h-9 border-t border-zinc-200 bg-zinc-50/70">
+            <div
+              onClick={() => onSeek(project.videoClip!.startTime)}
+              title={`Clip overlay: ${project.videoClip.fileName} (${formatTime(project.videoClip.startTime)} – ${formatTime(project.videoClip.endTime)})`}
+              className="absolute top-1.5 bottom-1.5 flex cursor-pointer items-center overflow-hidden rounded border border-emerald-600/70 bg-emerald-500/15 px-2 text-[11px] font-medium text-emerald-900 transition-colors hover:bg-emerald-500/25"
+              style={{
+                left: `${(project.videoClip.startTime / Math.max(0.1, totalSec)) * 100}%`,
+                width: `${Math.max(
+                  4,
+                  ((project.videoClip.endTime - project.videoClip.startTime) / Math.max(0.1, totalSec)) * 100
+                )}%`,
+              }}
+            >
+              <span className="truncate">
+                Clip · {project.videoClip.fileName} ({project.videoClip.mode})
+              </span>
+            </div>
+            {/* Playhead alignment tick */}
+            <div
+              className="pointer-events-none absolute top-0 bottom-0 z-30 w-0.5 bg-zinc-900/70"
+              style={{ left: `${playheadPct}%` }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Voiceover Noise Removal & Vocal Tuner (shown once voiceover exists) */}
+      {project.voiceover && audioUrl && (
+        <div className="mt-6">
+          <VoiceoverTunerPanel
+            fileName={project.voiceover.fileName}
+            currentTune={project.voiceover.tune}
+            hasRawBackup={project.voiceover.hasRawBackup}
+            onLoadRawBlob={onLoadRawVoiceover}
+            onApplyTuned={onApplyTunedVoiceover}
+            onRevertOriginal={onRevertVoiceover}
+          />
+        </div>
+      )}
+
+      {/* External Video Clip Overlay (CapCut-style) */}
+      <div className="mt-6">
+        <VideoClipPanel
+          clipMeta={project.videoClip}
+          scenes={project.scenes}
+          totalDuration={totalSec}
+          onAttachClip={onAttachClip}
+          onUpdateClip={onUpdateClip}
+          onRemoveClip={onRemoveClip}
+          onJumpToClip={onSeek}
+        />
       </div>
 
       {/* Audio Mixer & Draft Speech Pacing */}

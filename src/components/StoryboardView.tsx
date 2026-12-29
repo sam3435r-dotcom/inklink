@@ -12,9 +12,11 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import { type Scene, type SceneDoodle, type VideoProject } from '../types';
 import { formatTime, getTotalDuration } from '../lib/audio';
+import { composeSketchFromDescription } from '../lib/sketchComposer';
 import { makeId } from '../lib/storage';
 import { DoodleSvg } from './DoodleSvg';
 import { SketchLibraryModal } from './SketchLibraryModal';
@@ -48,8 +50,10 @@ export function StoryboardView({
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [librarySceneId, setLibrarySceneId] = useState<string | null>(null);
   const [drawSceneId, setDrawSceneId] = useState<string | null>(null);
+  const [autoDraw, setAutoDraw] = useState(true);
   const uploadTargetRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const autoDrawTimersRef = useRef<Record<string, number>>({});
 
   const drawScene = project.scenes.find((s) => s.id === drawSceneId);
 
@@ -140,6 +144,39 @@ export function StoryboardView({
       scenes: recomputeSequentialTimes(remaining),
       updatedAt: Date.now(),
     });
+  };
+
+  const drawFromDescription = (scene: Scene, overrideDesc?: string) => {
+    const desc = (overrideDesc ?? scene.sketchDescription).trim();
+    if (!desc && !scene.title.trim() && !scene.textCue.trim()) {
+      setErrorMsg('Type a sketch description first (for example: "brain vs phone distraction" or "rocket growth chart 90%").');
+      return;
+    }
+    setErrorMsg('');
+    const doodle = composeSketchFromDescription(desc, scene.title, scene.textCue, sketchStyle);
+    updateScene(scene.id, {
+      doodle,
+      customImageDataUrl: undefined,
+      ...(overrideDesc !== undefined ? { sketchDescription: overrideDesc } : {}),
+    });
+  };
+
+  const handleSketchDescriptionChange = (scene: Scene, value: string) => {
+    updateScene(scene.id, { sketchDescription: value });
+    if (!autoDraw) return;
+    if (autoDrawTimersRef.current[scene.id]) {
+      window.clearTimeout(autoDrawTimersRef.current[scene.id]);
+    }
+    autoDrawTimersRef.current[scene.id] = window.setTimeout(() => {
+      if (value.trim().length >= 3) {
+        const doodle = composeSketchFromDescription(value, scene.title, scene.textCue, sketchStyle);
+        updateScene(scene.id, {
+          sketchDescription: value,
+          doodle,
+          customImageDataUrl: undefined,
+        });
+      }
+    }, 320);
   };
 
   const generateSketch = async (scene: Scene) => {
@@ -466,18 +503,40 @@ export function StoryboardView({
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div className="sm:col-span-2">
-                      <label
-                        htmlFor={`sketch-${scene.id}`}
-                        className="mb-1 block text-xs font-medium text-zinc-500"
-                      >
-                        Sketch description
-                      </label>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label
+                          htmlFor={`sketch-${scene.id}`}
+                          className="text-xs font-medium text-zinc-500"
+                        >
+                          Sketch description
+                        </label>
+                        <div className="flex items-center gap-3">
+                          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-500">
+                            <input
+                              type="checkbox"
+                              checked={autoDraw}
+                              onChange={(e) => setAutoDraw(e.target.checked)}
+                              className="h-3 w-3 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+                            />
+                            Auto-draw
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => drawFromDescription(scene)}
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-800 transition-colors hover:bg-blue-100"
+                            title="Compose a matching whiteboard vector doodle directly from your description"
+                          >
+                            <Wand2 className="h-3 w-3" />
+                            Draw from Description
+                          </button>
+                        </div>
+                      </div>
                       <textarea
                         id={`sketch-${scene.id}`}
                         rows={2}
                         value={scene.sketchDescription}
-                        onChange={(e) => updateScene(scene.id, { sketchDescription: e.target.value })}
-                        placeholder="Describe the minimal black-ink doodle to draw..."
+                        onChange={(e) => handleSketchDescriptionChange(scene, e.target.value)}
+                        placeholder="e.g., brain vs phone distraction, or day 1 -> day 17 rocket chart 90%..."
                         className="w-full resize-none rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs leading-relaxed text-zinc-800 placeholder:text-zinc-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/10"
                       />
                     </div>

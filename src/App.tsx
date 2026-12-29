@@ -5,8 +5,10 @@ import {
   type ProjectSettings,
   type Scene,
   type StudioView,
+  type VideoClipMeta,
   type VideoNiche,
   type VideoProject,
+  type VoiceoverTuneSettings,
 } from './types';
 import { getActiveSceneIndex, getTotalDuration } from './lib/audio';
 import {
@@ -16,22 +18,29 @@ import {
   stopDraftSpeech,
   type SpeechVoiceOption,
 } from './lib/speech';
+import { decodeAudioPeaks } from './lib/audio';
 import {
   deleteMusicBlob,
+  deleteRawVoiceoverBlob,
   deleteTemplateVoiceoverBlob,
+  deleteVideoClipBlob,
   deleteVoiceoverBlob,
   loadActiveProjectId,
   loadCustomTemplates,
   loadMusicBlob,
   loadProjects,
+  loadRawVoiceoverBlob,
   loadTemplateVoiceoverBlob,
+  loadVideoClipBlob,
   loadVoiceoverBlob,
   makeId,
   saveActiveProjectId,
   saveCustomTemplates,
   saveMusicBlob,
   saveProjects,
+  saveRawVoiceoverBlob,
   saveTemplateVoiceoverBlob,
+  saveVideoClipBlob,
   saveVoiceoverBlob,
 } from './lib/storage';
 import { ProjectsView } from './components/ProjectsView';
@@ -72,6 +81,11 @@ export default function App() {
   const [musicBlob, setMusicBlob] = useState<Blob | null>(null);
   const [musicUrl, setMusicUrl] = useState<string | null>(null);
   const musicRef = useRef<HTMLAudioElement>(null);
+
+  // External video clip overlay state (CapCut-style, stored in IndexedDB)
+  const [clipBlob, setClipBlob] = useState<Blob | null>(null);
+  const [clipUrl, setClipUrl] = useState<string | null>(null);
+  const clipVideoRef = useRef<HTMLVideoElement>(null);
 
   // Draft browser Speech Synthesis pacing state
   const speechSupported = useMemo(() => isSpeechSupported(), []);
@@ -114,20 +128,22 @@ export default function App() {
     if (activeProjectId) saveActiveProjectId(activeProjectId);
   }, [activeProjectId]);
 
-  // Load persisted voiceover & background music blobs when switching active project
+  // Load persisted voiceover, background music & external video clip blobs when switching active project
   useEffect(() => {
     let cancelled = false;
     let createdVoUrl: string | null = null;
     let createdMusicUrl: string | null = null;
+    let createdClipUrl: string | null = null;
     setIsPlaying(false);
     setCurrentTime(0);
     stopDraftSpeech();
     spokenSceneIdxRef.current = -1;
 
     void (async () => {
-      const [voBlob, bgBlob] = await Promise.all([
+      const [voBlob, bgBlob, vidBlob] = await Promise.all([
         loadVoiceoverBlob(activeProjectId),
         loadMusicBlob(activeProjectId),
+        loadVideoClipBlob(activeProjectId),
       ]);
       if (cancelled) return;
       if (voBlob) {
@@ -146,12 +162,21 @@ export default function App() {
         setMusicBlob(null);
         setMusicUrl(null);
       }
+      if (vidBlob) {
+        createdClipUrl = URL.createObjectURL(vidBlob);
+        setClipBlob(vidBlob);
+        setClipUrl(createdClipUrl);
+      } else {
+        setClipBlob(null);
+        setClipUrl(null);
+      }
     })();
 
     return () => {
       cancelled = true;
       if (createdVoUrl) URL.revokeObjectURL(createdVoUrl);
       if (createdMusicUrl) URL.revokeObjectURL(createdMusicUrl);
+      if (createdClipUrl) URL.revokeObjectURL(createdClipUrl);
     };
   }, [activeProjectId]);
 
@@ -188,14 +213,47 @@ export default function App() {
           ? baseVol * Math.max(0, remaining / 2.5)
           : baseVol;
     }
+    const cel = clipVideoRef.current;
+    const cMeta = activeProject?.videoClip;
+    if (cel && cMeta) {
+      const insideClip = currentTime >= cMeta.startTime && currentTime <= cMeta.endTime;
+      cel.loop = cMeta.loop;
+      cel.muted = isMuted || cMeta.muted || !insideClip;
+      cel.volume = Math.min(1, Math.max(0, cMeta.volume));
+      cel.playbackRate = playbackRate;
+      const clipDur = Math.max(0.2, cMeta.duration || cel.duration || 10);
+      const targetClipTime = insideClip
+        ? cMeta.loop
+          ? (cMeta.trimStart + Math.max(0, currentTime - cMeta.startTime)) % clipDur
+          : Math.min(clipDur, cMeta.trimStart + Math.max(0, currentTime - cMeta.startTime))
+        : cMeta.trimStart;
+      if (!isPlaying) {
+        if (Math.abs(cel.currentTime - targetClipTime) > 0.12) {
+          cel.currentTime = targetClipTime;
+        }
+        if (!cel.paused) cel.pause();
+      } else if (insideClip) {
+        if (Math.abs(cel.currentTime - targetClipTime) > 0.35) {
+          cel.currentTime = targetClipTime;
+        }
+        if (cel.paused) {
+          void cel.play().catch(() => {});
+        }
+      } else if (!cel.paused) {
+        cel.pause();
+      }
+    }
   }, [
     isMuted,
+    isPlaying,
     playbackRate,
     audioUrl,
     musicUrl,
+    clipUrl,
     draftSpeechEnabled,
     activeProject?.settings.voiceoverVolume,
     activeProject?.backgroundMusic,
+    activeProject?.videoClip,
     currentTime,
     totalDuration,
   ]);
@@ -359,8 +417,18 @@ export default function App() {
           ? clamped % mDur
           : Math.min(mDur, clamped);
       }
+      if (clipVideoRef.current && clipUrl && activeProject?.videoClip) {
+        const cMeta = activeProject.videoClip;
+        const cDur = Math.max(0.2, cMeta.duration || clipVideoRef.current.duration || 10);
+        const inside = clamped >= cMeta.startTime && clamped <= cMeta.endTime;
+        clipVideoRef.current.currentTime = inside
+          ? cMeta.loop
+            ? (cMeta.trimStart + Math.max(0, clamped - cMeta.startTime)) % cDur
+            : Math.min(cDur, cMeta.trimStart + Math.max(0, clamped - cMeta.startTime))
+          : cMeta.trimStart;
+      }
     },
-    [totalDuration, audioUrl, musicUrl, activeProject?.backgroundMusic]
+    [totalDuration, audioUrl, musicUrl, clipUrl, activeProject?.backgroundMusic, activeProject?.videoClip]
   );
 
   const handleAttachMusic = useCallback(
@@ -411,6 +479,62 @@ export default function App() {
     updateActiveProject({ ...activeProject, backgroundMusic: undefined, updatedAt: Date.now() });
   }, [activeProject, musicUrl]);
 
+  const handleAttachVideoClip = useCallback(
+    async (blob: Blob, fileName: string, duration: number) => {
+      if (!activeProject) return;
+      await saveVideoClipBlob(activeProject.id, blob);
+      if (clipUrl) URL.revokeObjectURL(clipUrl);
+      const nextUrl = URL.createObjectURL(blob);
+      setClipBlob(blob);
+      setClipUrl(nextUrl);
+      const targetScene = activeProject.scenes[getActiveSceneIndex(activeProject.scenes, currentTime)] ?? activeProject.scenes[0];
+      updateActiveProject({
+        ...activeProject,
+        videoClip: {
+          fileName,
+          mimeType: blob.type || 'video/mp4',
+          duration,
+          mode: 'pip',
+          pipCorner: 'br',
+          pipScale: 'md',
+          syncMode: targetScene ? 'scene' : 'custom',
+          sceneId: targetScene?.id,
+          startTime: targetScene ? targetScene.startTime : 0,
+          endTime: targetScene ? targetScene.endTime : Math.min(totalDuration, duration),
+          trimStart: 0,
+          volume: 0.7,
+          muted: true,
+          loop: false,
+          updatedAt: Date.now(),
+        },
+        updatedAt: Date.now(),
+      });
+      showToast(`Attached clip "${fileName}" synced to ${targetScene ? targetScene.title : 'timeline'}`);
+    },
+    [activeProject, clipUrl, currentTime, totalDuration]
+  );
+
+  const handleUpdateVideoClip = useCallback(
+    (patch: Partial<VideoClipMeta>) => {
+      if (!activeProject?.videoClip) return;
+      updateActiveProject({
+        ...activeProject,
+        videoClip: { ...activeProject.videoClip, ...patch, updatedAt: Date.now() },
+        updatedAt: Date.now(),
+      });
+    },
+    [activeProject]
+  );
+
+  const handleRemoveVideoClip = useCallback(async () => {
+    if (!activeProject) return;
+    await deleteVideoClipBlob(activeProject.id);
+    if (clipUrl) URL.revokeObjectURL(clipUrl);
+    setClipBlob(null);
+    setClipUrl(null);
+    updateActiveProject({ ...activeProject, videoClip: undefined, updatedAt: Date.now() });
+  }, [activeProject, clipUrl]);
+
   const handleTogglePlay = useCallback(() => {
     if (!isPlaying && currentTime >= totalDuration - 0.1) {
       handleSeek(0);
@@ -428,7 +552,15 @@ export default function App() {
   const handleUpdateScenes = useCallback(
     (scenes: Scene[]) => {
       if (!activeProject) return;
-      updateActiveProject({ ...activeProject, scenes, updatedAt: Date.now() });
+      // Keep any scene-synced external video clip locked automatically when scene cuts change
+      let nextClip = activeProject.videoClip;
+      if (nextClip && nextClip.syncMode === 'scene' && nextClip.sceneId) {
+        const match = scenes.find((s) => s.id === nextClip!.sceneId);
+        if (match) {
+          nextClip = { ...nextClip, startTime: match.startTime, endTime: match.endTime };
+        }
+      }
+      updateActiveProject({ ...activeProject, scenes, videoClip: nextClip, updatedAt: Date.now() });
     },
     [activeProject, updateActiveProject]
   );
@@ -448,7 +580,10 @@ export default function App() {
   const handleAttachAudio = useCallback(
     async (blob: Blob, fileName: string, duration: number, peaks: number[]) => {
       if (!activeProject) return;
-      await saveVoiceoverBlob(activeProject.id, blob);
+      await Promise.all([
+        saveVoiceoverBlob(activeProject.id, blob),
+        saveRawVoiceoverBlob(activeProject.id, blob),
+      ]);
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       const nextUrl = URL.createObjectURL(blob);
       setAudioBlob(blob);
@@ -462,17 +597,99 @@ export default function App() {
           mimeType: blob.type || 'audio/mpeg',
           duration,
           peaks,
+          hasRawBackup: true,
+          tune: undefined,
           updatedAt: Date.now(),
+        },
+        settings: {
+          ...activeProject.settings,
+          drawSpeed: 'voice-sync',
         },
         updatedAt: Date.now(),
       });
+      showToast('Voiceover attached · Draw pacing synced to your voice');
     },
     [activeProject, audioUrl, updateActiveProject]
   );
 
+  const handleLoadRawVoiceover = useCallback(async (): Promise<Blob | null> => {
+    if (!activeProject) return null;
+    const raw = await loadRawVoiceoverBlob(activeProject.id);
+    if (raw) return raw;
+    // Legacy projects without backup: promote current audioBlob to backup on first access
+    const current = audioBlob ?? (await loadVoiceoverBlob(activeProject.id));
+    if (current) {
+      await saveRawVoiceoverBlob(activeProject.id, current);
+      return current;
+    }
+    return null;
+  }, [activeProject, audioBlob]);
+
+  const handleApplyTunedVoiceover = useCallback(
+    async (blob: Blob, duration: number, peaks: number[], tune: VoiceoverTuneSettings) => {
+      if (!activeProject?.voiceover) return;
+      // Ensure original raw backup is saved before overwriting active voiceover
+      const existingRaw = await loadRawVoiceoverBlob(activeProject.id);
+      if (!existingRaw && audioBlob) {
+        await saveRawVoiceoverBlob(activeProject.id, audioBlob);
+      }
+      await saveVoiceoverBlob(activeProject.id, blob);
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      const nextUrl = URL.createObjectURL(blob);
+      setAudioBlob(blob);
+      setAudioUrl(nextUrl);
+      setIsPlaying(false);
+      updateActiveProject({
+        ...activeProject,
+        voiceover: {
+          ...activeProject.voiceover,
+          mimeType: 'audio/wav',
+          duration,
+          peaks,
+          hasRawBackup: true,
+          tune,
+          updatedAt: Date.now(),
+        },
+        updatedAt: Date.now(),
+      });
+      showToast('Applied noise removal & vocal tuning');
+    },
+    [activeProject, audioBlob, audioUrl, updateActiveProject]
+  );
+
+  const handleRevertVoiceover = useCallback(async () => {
+    if (!activeProject?.voiceover) return;
+    const raw = await loadRawVoiceoverBlob(activeProject.id);
+    if (!raw) return;
+    const { duration, peaks } = await decodeAudioPeaks(raw);
+    await saveVoiceoverBlob(activeProject.id, raw);
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    const nextUrl = URL.createObjectURL(raw);
+    setAudioBlob(raw);
+    setAudioUrl(nextUrl);
+    setIsPlaying(false);
+    updateActiveProject({
+      ...activeProject,
+      voiceover: {
+        ...activeProject.voiceover,
+        mimeType: raw.type || 'audio/mpeg',
+        duration,
+        peaks,
+        hasRawBackup: true,
+        tune: undefined,
+        updatedAt: Date.now(),
+      },
+      updatedAt: Date.now(),
+    });
+    showToast('Restored original raw voiceover');
+  }, [activeProject, audioUrl, updateActiveProject]);
+
   const handleRemoveAudio = useCallback(async () => {
     if (!activeProject) return;
-    await deleteVoiceoverBlob(activeProject.id);
+    await Promise.all([
+      deleteVoiceoverBlob(activeProject.id),
+      deleteRawVoiceoverBlob(activeProject.id),
+    ]);
     if (audioUrl) URL.revokeObjectURL(audioUrl);
     setAudioBlob(null);
     setAudioUrl(null);
@@ -507,7 +724,9 @@ export default function App() {
   const handleDeleteProject = (id: string) => {
     if (projects.length <= 1) return;
     void deleteVoiceoverBlob(id);
+    void deleteRawVoiceoverBlob(id);
     void deleteMusicBlob(id);
+    void deleteVideoClipBlob(id);
     setProjects((prev) => {
       const next = prev.filter((p) => p.id !== id);
       if (id === activeProjectId && next[0]) {
@@ -679,6 +898,16 @@ export default function App() {
           className="hidden"
         />
       )}
+      {clipUrl && (
+        <video
+          ref={clipVideoRef}
+          src={clipUrl}
+          playsInline
+          preload="auto"
+          loop={activeProject?.videoClip?.loop ?? false}
+          className="pointer-events-none fixed -left-[9999px] h-px w-px opacity-0"
+        />
+      )}
 
       {/* Top Navigation Bar (Strict 3-zone contract) */}
       <header className="sticky top-0 z-40 border-b border-zinc-200 bg-white/95 backdrop-blur-sm">
@@ -773,9 +1002,15 @@ export default function App() {
             onSetPlaybackRate={setPlaybackRate}
             onAttachAudio={handleAttachAudio}
             onRemoveAudio={handleRemoveAudio}
+            onLoadRawVoiceover={handleLoadRawVoiceover}
+            onApplyTunedVoiceover={handleApplyTunedVoiceover}
+            onRevertVoiceover={handleRevertVoiceover}
             onAttachMusic={handleAttachMusic}
             onUpdateMusic={handleUpdateMusic}
             onRemoveMusic={handleRemoveMusic}
+            onAttachClip={handleAttachVideoClip}
+            onUpdateClip={handleUpdateVideoClip}
+            onRemoveClip={handleRemoveVideoClip}
             onSetVoiceoverVolume={(voiceoverVolume) =>
               handleUpdateSettings({ voiceoverVolume })
             }
@@ -795,6 +1030,7 @@ export default function App() {
             project={activeProject}
             audioUrl={audioUrl}
             musicUrl={musicUrl}
+            clipVideoRef={clipVideoRef}
             currentTime={currentTime}
             isPlaying={isPlaying}
             isMuted={isMuted}
@@ -815,7 +1051,12 @@ export default function App() {
         )}
 
         {view === 'export' && activeProject && (
-          <ExportView project={activeProject} audioBlob={audioBlob} musicBlob={musicBlob} />
+          <ExportView
+            project={activeProject}
+            audioBlob={audioBlob}
+            musicBlob={musicBlob}
+            clipBlob={clipBlob}
+          />
         )}
       </main>
 

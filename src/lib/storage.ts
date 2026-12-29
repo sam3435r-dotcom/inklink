@@ -168,6 +168,38 @@ export async function deleteMusicBlob(projectId: string): Promise<void> {
   await deleteVoiceoverBlob(musicAudioKey(projectId));
 }
 
+export function rawVoiceoverKey(projectId: string): string {
+  return `vo-raw:${projectId}`;
+}
+
+export async function saveRawVoiceoverBlob(projectId: string, blob: Blob): Promise<void> {
+  await saveVoiceoverBlob(rawVoiceoverKey(projectId), blob);
+}
+
+export async function loadRawVoiceoverBlob(projectId: string): Promise<Blob | null> {
+  return loadVoiceoverBlob(rawVoiceoverKey(projectId));
+}
+
+export async function deleteRawVoiceoverBlob(projectId: string): Promise<void> {
+  await deleteVoiceoverBlob(rawVoiceoverKey(projectId));
+}
+
+export function videoClipKey(projectId: string): string {
+  return `clip:${projectId}`;
+}
+
+export async function saveVideoClipBlob(projectId: string, blob: Blob): Promise<void> {
+  await saveVoiceoverBlob(videoClipKey(projectId), blob);
+}
+
+export async function loadVideoClipBlob(projectId: string): Promise<Blob | null> {
+  return loadVoiceoverBlob(videoClipKey(projectId));
+}
+
+export async function deleteVideoClipBlob(projectId: string): Promise<void> {
+  await deleteVoiceoverBlob(videoClipKey(projectId));
+}
+
 export function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }

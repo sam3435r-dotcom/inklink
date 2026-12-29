@@ -131,6 +131,7 @@ export interface VideoExportOptions {
   settings: ProjectSettings;
   audioBlob: Blob | null;
   musicBlob: Blob | null;
+  clipBlob?: Blob | null;
   width: number;
   height: number;
   onProgress: (progress: number, currentSec: number, totalSec: number) => void;
@@ -138,12 +139,15 @@ export interface VideoExportOptions {
 }
 
 export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<string> {
-  const { project, settings, audioBlob, musicBlob, width, height, onProgress, signal } = opts;
+  const { project, settings, audioBlob, musicBlob, clipBlob, width, height, onProgress, signal } = opts;
   const totalSec = getTotalDuration(project.scenes, project.voiceover?.duration);
   const fps = 30;
   const musicMeta = project.backgroundMusic;
+  const clipMeta = project.videoClip;
   const voVol = Math.max(0, Math.min(1.5, settings.voiceoverVolume ?? 1));
   const useMusic = Boolean(musicBlob && musicMeta && !musicMeta.muted && musicMeta.volume > 0);
+  const useClip = Boolean(clipBlob && clipMeta);
+  const useClipAudio = Boolean(useClip && clipMeta && !clipMeta.muted && clipMeta.volume > 0);
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -165,12 +169,34 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
 
   let audioEl: HTMLAudioElement | null = null;
   let musicEl: HTMLAudioElement | null = null;
+  let clipVideoEl: HTMLVideoElement | null = null;
   let musicGain: GainNode | null = null;
+  let clipGain: GainNode | null = null;
   let audioCtx: AudioContext | null = null;
   let audioUrl: string | null = null;
   let musicUrl: string | null = null;
+  let clipUrl: string | null = null;
 
-  if (audioBlob || useMusic) {
+  if (useClip && clipBlob && clipMeta) {
+    clipUrl = URL.createObjectURL(clipBlob);
+    clipVideoEl = document.createElement('video');
+    clipVideoEl.src = clipUrl;
+    clipVideoEl.playsInline = true;
+    clipVideoEl.crossOrigin = 'anonymous';
+    clipVideoEl.preload = 'auto';
+    clipVideoEl.loop = clipMeta.loop;
+    clipVideoEl.muted = !useClipAudio;
+    await new Promise<void>((resolve) => {
+      if (!clipVideoEl) return resolve();
+      if (clipVideoEl.readyState >= 2) return resolve();
+      const done = () => resolve();
+      clipVideoEl.addEventListener('loadeddata', done, { once: true });
+      clipVideoEl.addEventListener('error', done, { once: true });
+      setTimeout(done, 2500);
+    });
+  }
+
+  if (audioBlob || useMusic || useClipAudio) {
     const AudioCtx =
       window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     audioCtx = new AudioCtx();
@@ -201,6 +227,18 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
       musicGain.connect(dest);
     }
 
+    if (useClipAudio && clipVideoEl && clipMeta) {
+      try {
+        const cSource = audioCtx.createMediaElementSource(clipVideoEl);
+        clipGain = audioCtx.createGain();
+        clipGain.gain.value = 0; // turned up only while playhead is inside clip window
+        cSource.connect(clipGain);
+        clipGain.connect(dest);
+      } catch {
+        // ignore if media element has no audio track
+      }
+    }
+
     dest.stream.getAudioTracks().forEach((t) => tracks.push(t));
   }
 
@@ -225,7 +263,11 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
   };
 
   // Paint initial frame so stream isn't blank
-  renderWhiteboardFrame(ctx, width, height, project.scenes, 0, settings);
+  renderWhiteboardFrame(ctx, width, height, project.scenes, 0, settings, {
+    voiceover: project.voiceover,
+    clipVideoEl,
+    clipMeta,
+  });
 
   return new Promise<string>((resolve, reject) => {
     let rafId = 0;
@@ -242,8 +284,13 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
         musicEl.pause();
         musicEl.src = '';
       }
+      if (clipVideoEl) {
+        clipVideoEl.pause();
+        clipVideoEl.src = '';
+      }
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       if (musicUrl) URL.revokeObjectURL(musicUrl);
+      if (clipUrl) URL.revokeObjectURL(clipUrl);
       if (audioCtx) void audioCtx.close();
       combinedStream.getTracks().forEach((t) => t.stop());
     };
@@ -312,7 +359,35 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
       }
 
       const clamped = Math.min(totalSec, elapsed);
-      renderWhiteboardFrame(ctx, width, height, project.scenes, clamped, settings);
+
+      // Keep external video clip synchronized with active export window
+      if (clipVideoEl && clipMeta) {
+        const insideClip = clamped >= clipMeta.startTime && clamped <= clipMeta.endTime;
+        if (clipGain) {
+          clipGain.gain.value = insideClip && !clipMeta.muted ? Math.max(0, Math.min(1.5, clipMeta.volume)) : 0;
+        }
+        if (insideClip) {
+          const clipElapsed = Math.max(0, clamped - clipMeta.startTime);
+          const rawDur = Math.max(0.2, clipMeta.duration || clipVideoEl.duration || 10);
+          const targetClipTime = clipMeta.loop
+            ? (clipMeta.trimStart + clipElapsed) % rawDur
+            : Math.min(rawDur, clipMeta.trimStart + clipElapsed);
+          if (Math.abs(clipVideoEl.currentTime - targetClipTime) > 0.35) {
+            clipVideoEl.currentTime = targetClipTime;
+          }
+          if (clipVideoEl.paused) {
+            void clipVideoEl.play().catch(() => {});
+          }
+        } else if (!clipVideoEl.paused) {
+          clipVideoEl.pause();
+        }
+      }
+
+      renderWhiteboardFrame(ctx, width, height, project.scenes, clamped, settings, {
+        voiceover: project.voiceover,
+        clipVideoEl,
+        clipMeta,
+      });
       onProgress(Math.min(1, clamped / totalSec), clamped, totalSec);
 
       if (elapsed >= totalSec) {

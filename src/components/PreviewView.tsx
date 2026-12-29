@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -26,6 +26,7 @@ interface PreviewViewProps {
   project: VideoProject;
   audioUrl: string | null;
   musicUrl: string | null;
+  clipVideoRef: RefObject<HTMLVideoElement | null>;
   currentTime: number;
   isPlaying: boolean;
   isMuted: boolean;
@@ -47,6 +48,7 @@ const BOARD_THEMES: Array<{ id: BoardTheme; label: string; swatch: string }> = [
 ];
 
 const DRAW_SPEEDS: Array<{ id: DrawSpeed; label: string }> = [
+  { id: 'voice-sync', label: 'Voice Sync' },
   { id: 'natural', label: 'Natural' },
   { id: 'fast', label: 'Fast' },
   { id: 'instant', label: 'Instant' },
@@ -56,6 +58,7 @@ export function PreviewView({
   project,
   audioUrl,
   musicUrl,
+  clipVideoRef,
   currentTime,
   isPlaying,
   isMuted,
@@ -82,7 +85,11 @@ export function PreviewView({
     if (!ctx) return;
 
     const render = () => {
-      renderWhiteboardFrame(ctx, canvas.width, canvas.height, project.scenes, currentTime, settings);
+      renderWhiteboardFrame(ctx, canvas.width, canvas.height, project.scenes, currentTime, settings, {
+        voiceover: project.voiceover,
+        clipVideoEl: clipVideoRef.current,
+        clipMeta: project.videoClip,
+      });
     };
 
     render();
@@ -90,7 +97,7 @@ export function PreviewView({
     if ('fonts' in document) {
       void document.fonts.ready.then(render);
     }
-  }, [project.scenes, currentTime, settings]);
+  }, [project.scenes, project.voiceover, project.videoClip, currentTime, settings, clipVideoRef]);
 
   const handleBoardTheme = (theme: BoardTheme) => {
     const nextColor =
@@ -343,13 +350,13 @@ export function PreviewView({
 
           <div className="border-t border-zinc-200 pt-5">
             <h3 className="text-sm font-semibold text-zinc-900">Draw Pacing</h3>
-            <div className="mt-2.5 flex rounded-lg bg-zinc-100 p-1">
+            <div className="mt-2.5 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1">
               {DRAW_SPEEDS.map((sp) => (
                 <button
                   key={sp.id}
                   type="button"
                   onClick={() => onUpdateSettings({ drawSpeed: sp.id })}
-                  className={`flex-1 whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
                     settings.drawSpeed === sp.id
                       ? 'bg-white text-zinc-900 shadow-sm'
                       : 'text-zinc-600 hover:text-zinc-900'
@@ -359,6 +366,13 @@ export function PreviewView({
                 </button>
               ))}
             </div>
+            {settings.drawSpeed === 'voice-sync' && (
+              <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
+                {project.voiceover?.peaks?.length
+                  ? 'Strokes draw forward as you speak and pause naturally during silences.'
+                  : 'Attach or record a voiceover on Timeline to drive strokes directly from your voice.'}
+              </p>
+            )}
           </div>
 
           <div className="border-t border-zinc-200 pt-5 space-y-3">

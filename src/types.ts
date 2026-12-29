@@ -1,6 +1,6 @@
 export type BoardTheme = 'white' | 'cream' | 'chalkboard';
 
-export type DrawSpeed = 'natural' | 'fast' | 'instant';
+export type DrawSpeed = 'voice-sync' | 'natural' | 'fast' | 'instant';
 
 export type StudioView = 'projects' | 'storyboard' | 'timeline' | 'preview' | 'export';
 
@@ -122,11 +122,58 @@ export interface Scene {
   customImageDataUrl?: string;
 }
 
+export type VoiceoverTunePreset =
+  | 'original'
+  | 'podcast-clean'
+  | 'warm-studio'
+  | 'crisp-clarity'
+  | 'heavy-noise-cut';
+
+export interface VoiceoverTuneSettings {
+  preset: VoiceoverTunePreset;
+  /** 0 to 100: scales high-pass rumble cut and soft downward expander/noise gate */
+  noiseReduction: number;
+  /** -6 to +8 dB peaking EQ around 180 Hz */
+  warmthDb: number;
+  /** -6 to +8 dB peaking EQ around 3.5 kHz */
+  clarityDb: number;
+  /** 5500 to 16000 Hz gentle low-pass to tame sibilance/hiss */
+  deHarshHz: number;
+  /** 0 to 100: vocal leveling compression amount */
+  compression: number;
+  /** Peak normalize rendered output to -1 dB */
+  normalize: boolean;
+}
+
 export interface VoiceoverMeta {
   fileName: string;
   mimeType: string;
   duration: number;
   peaks: number[];
+  hasRawBackup?: boolean;
+  tune?: VoiceoverTuneSettings;
+  updatedAt: number;
+}
+
+export type VideoClipLayoutMode = 'pip' | 'split-left' | 'split-right' | 'cutaway';
+export type VideoClipPipCorner = 'br' | 'bl' | 'tr' | 'tl';
+export type VideoClipPipScale = 'sm' | 'md' | 'lg';
+
+export interface VideoClipMeta {
+  fileName: string;
+  mimeType: string;
+  duration: number;
+  mode: VideoClipLayoutMode;
+  pipCorner: VideoClipPipCorner;
+  pipScale: VideoClipPipScale;
+  syncMode: 'scene' | 'custom';
+  sceneId?: string;
+  startTime: number;
+  endTime: number;
+  trimStart: number;
+  volume: number;
+  muted: boolean;
+  loop: boolean;
   updatedAt: number;
 }
 
@@ -162,6 +209,7 @@ export interface VideoProject {
   scenes: Scene[];
   voiceover?: VoiceoverMeta;
   backgroundMusic?: BackgroundMusicMeta;
+  videoClip?: VideoClipMeta;
   settings: ProjectSettings;
   createdAt: number;
   updatedAt: number;

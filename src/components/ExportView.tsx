@@ -23,9 +23,10 @@ interface ExportViewProps {
   project: VideoProject;
   audioBlob: Blob | null;
   musicBlob: Blob | null;
+  clipBlob: Blob | null;
 }
 
-export function ExportView({ project, audioBlob, musicBlob }: ExportViewProps) {
+export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportViewProps) {
   const [resolution, setResolution] = useState<'720p' | '1080p'>('720p');
   const [includeCaptions, setIncludeCaptions] = useState(project.settings.showCaptions);
   const [recording, setRecording] = useState(false);
@@ -61,6 +62,7 @@ export function ExportView({ project, audioBlob, musicBlob }: ExportViewProps) {
         settings: { ...project.settings, showCaptions: includeCaptions },
         audioBlob,
         musicBlob,
+        clipBlob,
         width,
         height,
         onProgress: (p, cur, tot) => {
@@ -99,6 +101,7 @@ export function ExportView({ project, audioBlob, musicBlob }: ExportViewProps) {
               : musicBlob && !project.backgroundMusic?.muted
                 ? 'Background music only'
                 : 'No audio attached (silent video)'}
+          {clipBlob && project.videoClip ? ` · Clip overlay (${project.videoClip.mode})` : ''}
         </p>
       </div>
 
