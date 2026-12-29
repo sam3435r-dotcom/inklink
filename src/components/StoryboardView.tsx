@@ -14,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
   Wand2,
 } from 'lucide-react';
@@ -25,6 +26,8 @@ import { makeId } from '../lib/storage';
 import { DoodleSvg } from './DoodleSvg';
 import { SketchLibraryModal } from './SketchLibraryModal';
 import { FreehandPadModal } from './FreehandPadModal';
+import { PhotoEditModal } from './PhotoEditModal';
+import { HelpTip } from './HelpTip';
 
 interface StoryboardViewProps {
   project: VideoProject;
@@ -56,11 +59,13 @@ export function StoryboardView({
   const [drawSceneId, setDrawSceneId] = useState<string | null>(null);
   const [autoDraw, setAutoDraw] = useState(true);
   const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({});
+  const [editPhotoSceneId, setEditPhotoSceneId] = useState<string | null>(null);
   const uploadTargetRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoDrawTimersRef = useRef<Record<string, number>>({});
 
   const drawScene = project.scenes.find((s) => s.id === drawSceneId);
+  const editPhotoScene = project.scenes.find((s) => s.id === editPhotoSceneId);
 
   const totalSec = getTotalDuration(project.scenes, project.voiceover?.duration);
   const wordCount = project.scenes.reduce(
@@ -508,6 +513,7 @@ export function StoryboardView({
                     <button
                       type="button"
                       onClick={() => setLibrarySceneId(scene.id)}
+                      title="Pick a ready-made hand-drawn whiteboard sketch from the library"
                       className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-blue-400 hover:bg-blue-50/60 hover:text-blue-800"
                     >
                       <LayoutGrid className="h-3.5 w-3.5" />
@@ -517,7 +523,7 @@ export function StoryboardView({
                       type="button"
                       onClick={() => setDrawSceneId(scene.id)}
                       className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
-                      title="Draw a custom freehand doodle"
+                      title="Draw your own freehand doodle with mouse or finger"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                       Draw
@@ -526,7 +532,7 @@ export function StoryboardView({
                       type="button"
                       onClick={() => handleUploadImageClick(scene.id)}
                       className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
-                      title="Upload custom sketch image"
+                      title="Upload a photo or drawing to trace into whiteboard ink strokes"
                     >
                       <ImagePlus className="h-3.5 w-3.5" />
                       Upload
@@ -535,7 +541,7 @@ export function StoryboardView({
                       type="button"
                       disabled
                       className="inline-flex cursor-not-allowed items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs font-medium text-zinc-400"
-                      title="AI sketch generation is coming soon in Pro"
+                      title="AI sketch generation is coming soon"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       AI · Soon
@@ -545,7 +551,11 @@ export function StoryboardView({
                   {scene.customImageDataUrl && (
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-2 text-[11px]">
                       <div className="flex items-center gap-1">
-                        <span className="mr-1 font-medium text-zinc-500">Trace:</span>
+                        <span className="font-medium text-zinc-500">Trace:</span>
+                        <HelpTip
+                          label="Trace Detail"
+                          text="Controls how many ink lines are extracted from your uploaded photo. Use Detailed for crisp faces/logos, or Light for simple bold outlines."
+                        />
                         {(['light', 'balanced', 'detailed'] as TraceDetail[]).map((level) => {
                           const active = (scene.customImageTraceDetail ?? 'detailed') === level;
                           return (
@@ -566,6 +576,15 @@ export function StoryboardView({
                         })}
                       </div>
                       <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditPhotoSceneId(scene.id)}
+                          className="inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 font-medium text-zinc-700 hover:bg-zinc-100"
+                          title="Crop, rotate, adjust brightness/contrast, or clean background"
+                        >
+                          <SlidersHorizontal className="h-3 w-3" />
+                          Edit
+                        </button>
                         <label className="flex cursor-pointer items-center gap-1 text-zinc-600">
                           <input
                             type="checkbox"
@@ -769,6 +788,24 @@ export function StoryboardView({
           updateScene(drawSceneId, { doodle, customImageDataUrl: undefined });
         }}
       />
+
+      {editPhotoScene?.customImageDataUrl && (
+        <PhotoEditModal
+          imageDataUrl={editPhotoScene.customImageDataUrl}
+          sceneTitle={editPhotoScene.title}
+          onCancel={() => setEditPhotoSceneId(null)}
+          onSave={async (editedDataUrl) => {
+            const detail: TraceDetail = editPhotoScene.customImageTraceDetail ?? 'detailed';
+            const traced = await traceImageDataUrlToDoodle(editedDataUrl, detail);
+            updateScene(editPhotoScene.id, {
+              customImageDataUrl: editedDataUrl,
+              customImageTraceDetail: detail,
+              ...(traced.elements.length > 0 ? { doodle: traced } : {}),
+            });
+            setEditPhotoSceneId(null);
+          }}
+        />
+      )}
     </div>
   );
 }

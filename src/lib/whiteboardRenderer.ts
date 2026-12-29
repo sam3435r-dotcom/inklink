@@ -432,7 +432,8 @@ function drawVideoCover(
   dy: number,
   dw: number,
   dh: number,
-  radius = 0
+  radius = 0,
+  flipX = false
 ): void {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -456,7 +457,13 @@ function drawVideoCover(
     ctx.roundRect(dx, dy, dw, dh, radius);
     ctx.clip();
   }
-  ctx.drawImage(video, sx, sy, sw, sh, dx, dy, dw, dh);
+  if (flipX) {
+    ctx.translate(dx + dw, dy);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, dw, dh);
+  } else {
+    ctx.drawImage(video, sx, sy, sw, sh, dx, dy, dw, dh);
+  }
   ctx.restore();
 }
 
@@ -510,6 +517,7 @@ export function renderWhiteboardFrame(
       currentTime >= clipMeta.startTime &&
       currentTime <= clipMeta.endTime
   );
+  const isPortrait = height > width * 1.15;
   const isSplitLeft = isClipActive && clipMeta?.mode === 'split-left';
   const isSplitRight = isClipActive && clipMeta?.mode === 'split-right';
   const isCutaway = isClipActive && clipMeta?.mode === 'cutaway';
@@ -518,7 +526,7 @@ export function renderWhiteboardFrame(
 
   if (scenes.length === 0) {
     ctx.fillStyle = palette.mutedInk;
-    ctx.font = `500 ${Math.round(height * 0.04)}px "DM Sans", sans-serif`;
+    ctx.font = `500 ${Math.round(Math.min(width, height) * 0.04)}px "DM Sans", sans-serif`;
     ctx.textAlign = 'center';
     ctx.fillText('Generate or add a scene to preview your whiteboard', width / 2, height / 2);
     return;
@@ -540,21 +548,24 @@ export function renderWhiteboardFrame(
 
   // If full cutaway external video clip is active, fill the frame first
   if (isCutaway && clipVideo) {
-    drawVideoCover(ctx, clipVideo, 0, 0, width, height, 0);
+    drawVideoCover(ctx, clipVideo, 0, 0, width, height, 0, Boolean(clipMeta?.flipX));
   } else {
-    // Compute whiteboard viewport rect (full width normally, or half width when split-screen)
-    const wbX = isSplitLeft ? width * 0.5 : 0;
-    const wbW = isSplitLeft || isSplitRight ? width * 0.5 : width;
+    // Compute whiteboard viewport rect (full canvas normally; halves in split mode — stacked on portrait!)
+    const isSplit = isSplitLeft || isSplitRight;
+    const wbX = isSplit && !isPortrait && isSplitLeft ? width * 0.5 : 0;
+    const wbY = isSplit && isPortrait && isSplitLeft ? height * 0.5 : 0;
+    const wbW = isSplit && !isPortrait ? width * 0.5 : width;
+    const wbH = isSplit && isPortrait ? height * 0.5 : height;
     const scaleX = wbW / 800;
-    const scaleY = height / 450;
+    const scaleY = wbH / 450;
     const scale = Math.min(scaleX, scaleY);
     const offsetX = wbX + (wbW - 800 * scale) / 2;
-    const offsetY = (height - 450 * scale) / 2;
+    const offsetY = wbY + (wbH - 450 * scale) / 2;
 
-    if (isSplitLeft || isSplitRight) {
+    if (isSplit) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(wbX, 0, wbW, height);
+      ctx.rect(wbX, wbY, wbW, wbH);
       ctx.clip();
       drawBoardBackground(ctx, width, height, boardTheme);
     }
@@ -781,16 +792,45 @@ export function renderWhiteboardFrame(
     ctx.restore();
     if (isSplitLeft || isSplitRight) {
       ctx.restore();
-      const vidX = isSplitLeft ? 0 : width * 0.5;
-      drawVideoCover(ctx, clipVideo!, vidX, 0, width * 0.5, height, 0);
-      // Clean hairline divider between split clip and whiteboard
-      ctx.fillStyle = boardTheme === 'chalkboard' ? 'rgba(255,255,255,0.22)' : 'rgba(24,24,27,0.18)';
-      ctx.fillRect(width * 0.5 - 1.5, 0, 3, height);
+      const dividerCol =
+        boardTheme === 'chalkboard' ? 'rgba(255,255,255,0.22)' : 'rgba(24,24,27,0.18)';
+      if (isPortrait) {
+        const vidY = isSplitLeft ? 0 : height * 0.5;
+        drawVideoCover(
+          ctx,
+          clipVideo!,
+          0,
+          vidY,
+          width,
+          height * 0.5,
+          0,
+          Boolean(clipMeta?.flipX)
+        );
+        ctx.fillStyle = dividerCol;
+        ctx.fillRect(0, height * 0.5 - 1.5, width, 3);
+      } else {
+        const vidX = isSplitLeft ? 0 : width * 0.5;
+        drawVideoCover(
+          ctx,
+          clipVideo!,
+          vidX,
+          0,
+          width * 0.5,
+          height,
+          0,
+          Boolean(clipMeta?.flipX)
+        );
+        ctx.fillStyle = dividerCol;
+        ctx.fillRect(width * 0.5 - 1.5, 0, 3, height);
+      }
     } else if (isClipActive && clipMeta && clipMeta.mode === 'pip' && clipVideo) {
-      const margin = Math.round(width * 0.028);
+      const shortSide = Math.min(width, height);
+      const margin = Math.round(shortSide * 0.042);
       const scaleFactor =
-        clipMeta.pipScale === 'sm' ? 0.22 : clipMeta.pipScale === 'lg' ? 0.36 : 0.29;
-      const pipW = Math.round(width * scaleFactor);
+        clipMeta.pipScale === 'sm' ? 0.25 : clipMeta.pipScale === 'lg' ? 0.41 : 0.33;
+      const pipW = Math.round(
+        isPortrait ? Math.min(width * 0.48, shortSide * (scaleFactor + 0.08)) : width * scaleFactor
+      );
       const pipH = Math.round(pipW * (9 / 16));
       const px =
         clipMeta.pipCorner === 'bl' || clipMeta.pipCorner === 'tl'
@@ -799,55 +839,73 @@ export function renderWhiteboardFrame(
       const py =
         clipMeta.pipCorner === 'tl' || clipMeta.pipCorner === 'tr'
           ? margin
-          : height - pipH - margin - (showCaptions ? Math.round(height * 0.11) : 0);
-      const rad = Math.max(10, Math.round(width * 0.012));
+          : height - pipH - margin - (showCaptions ? Math.round(height * (isPortrait ? 0.14 : 0.11)) : 0);
+      const cornerStyle = clipMeta.cornerRadius ?? 'md';
+      const rad =
+        cornerStyle === 'none'
+          ? 0
+          : cornerStyle === 'round'
+            ? Math.round(Math.min(pipW, pipH) * 0.38)
+            : Math.max(10, Math.round(pipW * 0.055));
 
       ctx.save();
       ctx.shadowColor = 'rgba(0,0,0,0.28)';
-      ctx.shadowBlur = Math.round(width * 0.016);
-      ctx.shadowOffsetY = Math.round(width * 0.004);
+      ctx.shadowBlur = Math.round(shortSide * 0.025);
+      ctx.shadowOffsetY = Math.round(shortSide * 0.006);
       ctx.fillStyle = '#09090B';
       ctx.beginPath();
       ctx.roundRect(px, py, pipW, pipH, rad);
       ctx.fill();
       ctx.restore();
 
-      drawVideoCover(ctx, clipVideo, px, py, pipW, pipH, rad);
+      drawVideoCover(ctx, clipVideo, px, py, pipW, pipH, rad, Boolean(clipMeta.flipX));
 
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
-      ctx.lineWidth = Math.max(2, width * 0.0025);
-      ctx.beginPath();
-      ctx.roundRect(px, py, pipW, pipH, rad);
-      ctx.stroke();
-      ctx.restore();
+      if (clipMeta.showBorder !== false) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+        ctx.lineWidth = Math.max(2, shortSide * 0.004);
+        ctx.beginPath();
+        ctx.roundRect(px, py, pipW, pipH, rad);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
-  // Live captions overlay cleanly seated across ALL modes (including cutaway!)
+  // Live captions overlay cleanly seated across ALL modes (including cutaway & 9:16 portrait!)
   if (showCaptions && scene.narration) {
     const caption = splitNarrationToCaption(scene.narration, captionProgress);
     if (caption) {
       const capStyle = settings.captionStyle ?? 'bar';
       const capPos = settings.captionPosition ?? 'bottom';
-      const capScale = Math.min(width / 800, height / 450);
-      const capOffX = (width - 800 * capScale) / 2;
-      const capOffY = (height - 450 * capScale) / 2;
+      const stageW = isPortrait ? 520 : 800;
+      const stageH = isPortrait ? Math.round(stageW * (height / Math.max(1, width))) : 450;
+      const capScale = width / stageW;
+      const capOffX = 0;
+      const capOffY = (height - stageH * capScale) / 2;
       ctx.save();
       ctx.translate(capOffX, capOffY);
       ctx.scale(capScale, capScale);
       ctx.font =
         capStyle === 'outline' || capStyle === 'highlight'
-          ? '700 21px "DM Sans", sans-serif'
-          : '500 18px "DM Sans", sans-serif';
-      const lines = wrapText(ctx, caption, 660).slice(0, 2);
-      const lineH = capStyle === 'outline' || capStyle === 'highlight' ? 28 : 24;
+          ? `700 ${isPortrait ? 24 : 21}px "DM Sans", sans-serif`
+          : `500 ${isPortrait ? 20 : 18}px "DM Sans", sans-serif`;
+      const maxTextW = isPortrait ? 440 : 660;
+      const lines = wrapText(ctx, caption, maxTextW).slice(0, isPortrait ? 3 : 2);
+      const lineH = capStyle === 'outline' || capStyle === 'highlight' ? (isPortrait ? 32 : 28) : isPortrait ? 27 : 24;
       const boxH = lines.length * lineH + 16;
       const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), 120);
-      const boxW = Math.min(720, maxLineW + 36);
-      const boxX = (800 - boxW) / 2;
+      const boxW = Math.min(stageW - 44, maxLineW + 36);
+      const centerX = stageW / 2;
+      const boxX = (stageW - boxW) / 2;
       const boxY =
-        capPos === 'top' ? 62 : capPos === 'center' ? Math.round((450 - boxH) / 2) : 432 - boxH;
+        capPos === 'top'
+          ? isPortrait
+            ? 84
+            : 62
+          : capPos === 'center'
+            ? Math.round((stageH - boxH) / 2)
+            : stageH - boxH - (isPortrait ? 110 : 18);
 
       ctx.textAlign = 'center';
 
@@ -858,13 +916,13 @@ export function renderWhiteboardFrame(
         ctx.fill();
         ctx.fillStyle = palette.captionText;
         lines.forEach((line, i) => {
-          ctx.fillText(line, 400, boxY + 25 + i * lineH);
+          ctx.fillText(line, centerX, boxY + 25 + i * lineH);
         });
       } else if (capStyle === 'minimal') {
         ctx.fillStyle = boardTheme === 'chalkboard' ? '#F4F4F0' : '#18181B';
         ctx.globalAlpha = 0.92;
         lines.forEach((line, i) => {
-          ctx.fillText(line, 400, boxY + 25 + i * lineH);
+          ctx.fillText(line, centerX, boxY + 25 + i * lineH);
         });
       } else if (capStyle === 'outline') {
         ctx.lineWidth = 5;
@@ -872,8 +930,8 @@ export function renderWhiteboardFrame(
         ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
         ctx.fillStyle = '#FFFFFF';
         lines.forEach((line, i) => {
-          ctx.strokeText(line, 400, boxY + 28 + i * lineH);
-          ctx.fillText(line, 400, boxY + 28 + i * lineH);
+          ctx.strokeText(line, centerX, boxY + 28 + i * lineH);
+          ctx.fillText(line, centerX, boxY + 28 + i * lineH);
         });
       } else if (capStyle === 'highlight') {
         // CapCut-style yellow active-word highlight pill pop
@@ -886,7 +944,7 @@ export function renderWhiteboardFrame(
         lines.forEach((line, i) => {
           const words = line.split(/\s+/);
           const totalW = ctx.measureText(line).width;
-          let drawX = 400 - totalW / 2;
+          let drawX = centerX - totalW / 2;
           const drawY = boxY + 28 + i * lineH;
           ctx.textAlign = 'left';
 
@@ -897,7 +955,7 @@ export function renderWhiteboardFrame(
             if (isActive) {
               ctx.fillStyle = '#FACC15';
               ctx.beginPath();
-              ctx.roundRect(drawX - 5, drawY - 21, ww + 10, 27, 5);
+              ctx.roundRect(drawX - 5, drawY - (isPortrait ? 23 : 21), ww + 10, isPortrait ? 30 : 27, 5);
               ctx.fill();
               ctx.fillStyle = '#141414';
               ctx.fillText(word, drawX, drawY);

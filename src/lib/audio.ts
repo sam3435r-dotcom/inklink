@@ -1,4 +1,10 @@
-import { type Scene } from '../types';
+import {
+  type AspectRatio,
+  type BackgroundMusicMeta,
+  type Scene,
+  type VideoClipMeta,
+  type VoiceoverMeta,
+} from '../types';
 
 export async function decodeAudioPeaks(
   blob: Blob,
@@ -128,3 +134,85 @@ export function splitNarrationToCaption(text: string, progress: number): string 
   const idx = Math.min(chunks.length - 1, Math.max(0, Math.floor(progress * chunks.length)));
   return chunks[idx];
 }
+
+/**
+ * Shared canvas dimensions for YouTube (16:9), Shorts/Reels/TikTok (9:16), and Square (1:1).
+ */
+export function getCanvasDimensions(
+  aspectRatio: AspectRatio = '16:9',
+  resolution: '720p' | '1080p' = '720p'
+): { width: number; height: number } {
+  if (aspectRatio === '9:16') {
+    return resolution === '1080p' ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
+  }
+  if (aspectRatio === '1:1') {
+    return resolution === '1080p' ? { width: 1080, height: 1080 } : { width: 720, height: 720 };
+  }
+  return resolution === '1080p' ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
+}
+
+/**
+ * Computes exact source timestamp inside an external video clip accounting for
+ * trim-in, trim-out, playback speed, and looping.
+ */
+export function getClipSourceTime(
+  clipMeta: VideoClipMeta,
+  timelineTime: number,
+  fallbackDuration?: number
+): number {
+  const rawDur = Math.max(0.2, clipMeta.duration || fallbackDuration || 10);
+  const trimStart = Math.max(0, Math.min(rawDur - 0.1, clipMeta.trimStart || 0));
+  const trimEnd = Math.max(trimStart + 0.2, Math.min(rawDur, clipMeta.trimEnd ?? rawDur));
+  const windowDur = Math.max(0.2, trimEnd - trimStart);
+  const speed = Math.max(0.5, Math.min(2, clipMeta.playbackSpeed ?? 1));
+  const elapsed = Math.max(0, timelineTime - clipMeta.startTime) * speed;
+
+  if (clipMeta.loop) {
+    return trimStart + (elapsed % windowDur);
+  }
+  return Math.min(trimEnd, trimStart + elapsed);
+}
+
+/**
+ * Computes background music gain at any timeline timestamp including fade-in,
+ * fade-out, and automatic voiceover ducking based on decoded waveform energy.
+ */
+export function getMusicGainAtTime(
+  musicMeta: BackgroundMusicMeta,
+  voiceover: VoiceoverMeta | undefined,
+  currentTime: number,
+  totalDuration: number
+): number {
+  if (musicMeta.muted) return 0;
+  let gain = Math.max(0, Math.min(1, musicMeta.volume));
+
+  if (musicMeta.fadeIn && currentTime < 1.8) {
+    gain *= Math.max(0, Math.min(1, currentTime / 1.8));
+  }
+  const remaining = totalDuration - currentTime;
+  if (musicMeta.fadeOut && remaining < 2.5 && remaining >= 0) {
+    gain *= Math.max(0, remaining / 2.5);
+  }
+
+  // Smooth voiceover auto-ducking using a short lookaround window over voiceover peaks
+  if (musicMeta.autoDuck && voiceover?.peaks?.length && voiceover.duration > 0) {
+    const peaks = voiceover.peaks;
+    const centerIdx = Math.floor((currentTime / voiceover.duration) * peaks.length);
+    let localEnergy = 0;
+    let count = 0;
+    for (let i = Math.max(0, centerIdx - 3); i <= Math.min(peaks.length - 1, centerIdx + 3); i++) {
+      localEnergy = Math.max(localEnergy, peaks[i]);
+      count++;
+    }
+    if (count > 0) {
+      const duckTarget = Math.max(0.15, Math.min(0.75, musicMeta.duckLevel ?? 0.3));
+      const speechThreshold = 0.085;
+      const speechStrength = Math.max(0, Math.min(1, (localEnergy - speechThreshold) / 0.14));
+      const duckFactor = 1 - speechStrength * (1 - duckTarget);
+      gain *= duckFactor;
+    }
+  }
+
+  return gain;
+}
+

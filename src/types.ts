@@ -114,6 +114,7 @@ export type SceneTransition = 'fade' | 'slide-left' | 'wipe' | 'zoom' | 'cut';
 export type CameraMotion = 'none' | 'zoom-in' | 'zoom-out' | 'pan-right';
 export type CaptionStyle = 'bar' | 'outline' | 'highlight' | 'minimal';
 export type CaptionPosition = 'bottom' | 'center' | 'top';
+export type AspectRatio = '16:9' | '9:16' | '1:1';
 
 export interface Scene {
   id: string;
@@ -168,6 +169,8 @@ export type VideoClipLayoutMode = 'pip' | 'split-left' | 'split-right' | 'cutawa
 export type VideoClipPipCorner = 'br' | 'bl' | 'tr' | 'tl';
 export type VideoClipPipScale = 'sm' | 'md' | 'lg';
 
+export type VideoClipCornerStyle = 'none' | 'md' | 'round';
+
 export interface VideoClipMeta {
   fileName: string;
   mimeType: string;
@@ -180,6 +183,11 @@ export interface VideoClipMeta {
   startTime: number;
   endTime: number;
   trimStart: number;
+  trimEnd?: number;
+  playbackSpeed?: number;
+  flipX?: boolean;
+  cornerRadius?: VideoClipCornerStyle;
+  showBorder?: boolean;
   volume: number;
   muted: boolean;
   loop: boolean;
@@ -192,7 +200,11 @@ export interface BackgroundMusicMeta {
   duration: number;
   volume: number;
   loop: boolean;
+  fadeIn?: boolean;
   fadeOut: boolean;
+  autoDuck?: boolean;
+  /** Multiplier applied when voiceover is speaking (0.15–0.65) */
+  duckLevel?: number;
   muted: boolean;
   updatedAt: number;
 }
@@ -207,6 +219,7 @@ export interface ProjectSettings {
   voiceoverVolume?: number;
   captionStyle?: CaptionStyle;
   captionPosition?: CaptionPosition;
+  aspectRatio?: AspectRatio;
 }
 
 export interface VideoProject {

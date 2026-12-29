@@ -1,5 +1,11 @@
 import { type ProjectSettings, type VideoProject } from '../types';
-import { formatSrtTime, formatTime, getTotalDuration } from './audio';
+import {
+  formatSrtTime,
+  formatTime,
+  getClipSourceTime,
+  getMusicGainAtTime,
+  getTotalDuration,
+} from './audio';
 import { renderWhiteboardFrame } from './whiteboardRenderer';
 
 function triggerDownload(blob: Blob, filename: string): void {
@@ -254,7 +260,7 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
 
   const recorder = new MediaRecorder(combinedStream, {
     mimeType,
-    videoBitsPerSecond: width >= 1920 ? 5_000_000 : 2_800_000,
+    videoBitsPerSecond: Math.max(width, height) >= 1920 ? 5_000_000 : 2_800_000,
   });
 
   const chunks: Blob[] = [];
@@ -346,32 +352,23 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
           ? audioEl.currentTime
           : (performance.now() - startWall) / 1000;
 
-      // Apply smooth end fade-out on background music bed
+      // Apply smooth fade-in, fade-out, and voiceover auto-ducking on background music bed
       if (musicGain && musicMeta) {
-        const baseVol = Math.max(0, Math.min(1, musicMeta.volume));
-        const fadeSec = 2.5;
-        const remaining = totalSec - elapsed;
-        if (musicMeta.fadeOut && remaining < fadeSec && remaining >= 0) {
-          musicGain.gain.value = baseVol * Math.max(0, remaining / fadeSec);
-        } else {
-          musicGain.gain.value = baseVol;
-        }
+        musicGain.gain.value = getMusicGainAtTime(musicMeta, project.voiceover, elapsed, totalSec);
       }
 
       const clamped = Math.min(totalSec, elapsed);
 
-      // Keep external video clip synchronized with active export window
+      // Keep external video clip synchronized with active export window (trim in/out + speed)
       if (clipVideoEl && clipMeta) {
         const insideClip = clamped >= clipMeta.startTime && clamped <= clipMeta.endTime;
+        const clipSpeed = Math.max(0.5, Math.min(2, clipMeta.playbackSpeed ?? 1));
+        clipVideoEl.playbackRate = clipSpeed;
         if (clipGain) {
           clipGain.gain.value = insideClip && !clipMeta.muted ? Math.max(0, Math.min(1.5, clipMeta.volume)) : 0;
         }
         if (insideClip) {
-          const clipElapsed = Math.max(0, clamped - clipMeta.startTime);
-          const rawDur = Math.max(0.2, clipMeta.duration || clipVideoEl.duration || 10);
-          const targetClipTime = clipMeta.loop
-            ? (clipMeta.trimStart + clipElapsed) % rawDur
-            : Math.min(rawDur, clipMeta.trimStart + clipElapsed);
+          const targetClipTime = getClipSourceTime(clipMeta, clamped, clipVideoEl.duration);
           if (Math.abs(clipVideoEl.currentTime - targetClipTime) > 0.35) {
             clipVideoEl.currentTime = targetClipTime;
           }

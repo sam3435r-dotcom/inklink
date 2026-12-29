@@ -6,6 +6,7 @@ import {
   VOICEOVER_TUNE_PRESETS,
   tuneVoiceoverBlob,
 } from '../lib/audioProcessor';
+import { HelpTip } from './HelpTip';
 
 interface VoiceoverTunerPanelProps {
   fileName: string;
@@ -170,6 +171,10 @@ export function VoiceoverTunerPanel({
             <h2 className="text-sm font-semibold text-zinc-900">
               Voiceover Tuner &amp; Noise Removal
             </h2>
+            <HelpTip
+              label="Voiceover Tuner"
+              text="Removes fan hum, room hiss, and uneven loudness locally in your browser. Click Preview Tuned to compare before applying."
+            />
           </div>
           <p className="mt-0.5 text-xs text-zinc-500">
             Clean room hiss, fan noise, and uneven volume on {fileName}. Runs locally with zero upload.
@@ -181,6 +186,7 @@ export function VoiceoverTunerPanel({
             type="button"
             disabled={processing || previewing}
             onClick={() => void handlePreview('raw')}
+            title="Play your untouched original voice recording"
             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               previewMode === 'raw'
                 ? 'border-zinc-900 bg-zinc-900 text-white'
@@ -194,6 +200,7 @@ export function VoiceoverTunerPanel({
             type="button"
             disabled={processing || previewing}
             onClick={() => void handlePreview('tuned')}
+            title="Listen to the noise-cleaned and leveled version before saving it"
             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               previewMode === 'tuned'
                 ? 'border-blue-700 bg-blue-700 text-white'

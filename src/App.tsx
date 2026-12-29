@@ -10,7 +10,13 @@ import {
   type VideoProject,
   type VoiceoverTuneSettings,
 } from './types';
-import { getActiveSceneIndex, getTotalDuration } from './lib/audio';
+import {
+  decodeAudioPeaks,
+  getActiveSceneIndex,
+  getClipSourceTime,
+  getMusicGainAtTime,
+  getTotalDuration,
+} from './lib/audio';
 import {
   isSpeechSupported,
   listSpeechVoices,
@@ -18,7 +24,6 @@ import {
   stopDraftSpeech,
   type SpeechVoiceOption,
 } from './lib/speech';
-import { decodeAudioPeaks } from './lib/audio';
 import {
   deleteMusicBlob,
   deleteRawVoiceoverBlob,
@@ -50,6 +55,7 @@ import { PreviewView } from './components/PreviewView';
 import { ExportView } from './components/ExportView';
 import { NewVideoModal } from './components/NewVideoModal';
 import { SaveTemplateModal } from './components/SaveTemplateModal';
+import { GlobalTooltip } from './components/GlobalTooltip';
 
 const NAV_ITEMS: Array<{ id: StudioView; label: string }> = [
   { id: 'projects', label: 'Projects' },
@@ -212,26 +218,19 @@ export default function App() {
       mel.loop = mMeta.loop;
       mel.muted = isMuted || mMeta.muted;
       mel.playbackRate = playbackRate;
-      const baseVol = Math.min(1, Math.max(0, mMeta.volume));
-      const remaining = totalDuration - currentTime;
-      mel.volume =
-        mMeta.fadeOut && remaining < 2.5 && remaining >= 0
-          ? baseVol * Math.max(0, remaining / 2.5)
-          : baseVol;
+      mel.volume = getMusicGainAtTime(mMeta, activeProject?.voiceover, currentTime, totalDuration);
     }
     const cel = clipVideoRef.current;
     const cMeta = activeProject?.videoClip;
     if (cel && cMeta) {
       const insideClip = currentTime >= cMeta.startTime && currentTime <= cMeta.endTime;
+      const clipSpeed = Math.max(0.5, Math.min(2, cMeta.playbackSpeed ?? 1));
       cel.loop = cMeta.loop;
       cel.muted = isMuted || cMeta.muted || !insideClip;
       cel.volume = Math.min(1, Math.max(0, cMeta.volume));
-      cel.playbackRate = playbackRate;
-      const clipDur = Math.max(0.2, cMeta.duration || cel.duration || 10);
+      cel.playbackRate = playbackRate * clipSpeed;
       const targetClipTime = insideClip
-        ? cMeta.loop
-          ? (cMeta.trimStart + Math.max(0, currentTime - cMeta.startTime)) % clipDur
-          : Math.min(clipDur, cMeta.trimStart + Math.max(0, currentTime - cMeta.startTime))
+        ? getClipSourceTime(cMeta, currentTime, cel.duration)
         : cMeta.trimStart;
       if (!isPlaying) {
         if (Math.abs(cel.currentTime - targetClipTime) > 0.12) {
@@ -258,6 +257,7 @@ export default function App() {
     clipUrl,
     draftSpeechEnabled,
     activeProject?.settings.voiceoverVolume,
+    activeProject?.voiceover,
     activeProject?.backgroundMusic,
     activeProject?.videoClip,
     currentTime,
@@ -451,9 +451,12 @@ export default function App() {
           fileName,
           mimeType: blob.type || 'audio/mpeg',
           duration,
-          volume: 0.18,
+          volume: 0.24,
           loop: true,
+          fadeIn: true,
           fadeOut: true,
+          autoDuck: true,
+          duckLevel: 0.3,
           muted: false,
           updatedAt: Date.now(),
         },
@@ -1150,6 +1153,8 @@ export default function App() {
           {toastMsg}
         </div>
       )}
+
+      <GlobalTooltip />
     </div>
   );
 }

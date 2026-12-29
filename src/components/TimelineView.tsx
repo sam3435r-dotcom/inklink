@@ -45,6 +45,7 @@ import { type SpeechVoiceOption } from '../lib/speech';
 import { DoodleSvg } from './DoodleSvg';
 import { VideoClipPanel } from './VideoClipPanel';
 import { VoiceoverTunerPanel } from './VoiceoverTunerPanel';
+import { HelpTip } from './HelpTip';
 
 interface TimelineViewProps {
   project: VideoProject;
@@ -879,6 +880,24 @@ export function TimelineView({
             />
           </div>
         )}
+        {/* Dedicated Background Music Track Lane */}
+        {project.backgroundMusic && musicUrl && (
+          <div className="relative h-8 border-t border-zinc-200 bg-zinc-50/50">
+            <div
+              className="absolute inset-x-0 top-1 bottom-1 flex items-center overflow-hidden rounded border border-indigo-400/60 bg-indigo-500/10 px-2.5 text-[11px] font-medium text-indigo-900"
+            >
+              <span className="truncate">
+                Music · {project.backgroundMusic.fileName}
+                {project.backgroundMusic.autoDuck ? ' · Auto-duck' : ''}
+                {project.backgroundMusic.muted ? ' · Muted' : ''}
+              </span>
+            </div>
+            <div
+              className="pointer-events-none absolute top-0 bottom-0 z-30 w-0.5 bg-zinc-900/70"
+              style={{ left: `${playheadPct}%` }}
+            />
+          </div>
+        )}
         </div>
       </div>
 
@@ -896,6 +915,10 @@ export function TimelineView({
 
             <div className="flex items-center gap-1.5 text-xs">
               <span className="text-zinc-500">Transition</span>
+              <HelpTip
+                label="Scene Transition"
+                text="How this scene moves into the next one (Fade, Slide, Wipe, Zoom, or Hard Cut). Click All to apply to every scene."
+              />
               <select
                 value={activeScene.transition ?? 'fade'}
                 onChange={(e) =>
@@ -912,6 +935,7 @@ export function TimelineView({
               </select>
               <button
                 type="button"
+                title="Apply this transition to all scenes"
                 onClick={() => patchActiveScene({ transition: activeScene.transition ?? 'fade' }, true)}
                 className="text-[11px] font-medium text-blue-700 hover:underline"
               >
@@ -921,6 +945,10 @@ export function TimelineView({
 
             <div className="flex items-center gap-1.5 text-xs">
               <span className="text-zinc-500">Camera</span>
+              <HelpTip
+                label="Camera Motion"
+                text="Adds gentle Ken Burns motion (slow zoom or pan) while this scene draws. Click All to apply everywhere."
+              />
               <select
                 value={activeScene.cameraMotion ?? 'none'}
                 onChange={(e) =>
@@ -936,6 +964,7 @@ export function TimelineView({
               </select>
               <button
                 type="button"
+                title="Apply this camera motion to all scenes"
                 onClick={() =>
                   patchActiveScene({ cameraMotion: activeScene.cameraMotion ?? 'none' }, true)
                 }
@@ -950,6 +979,7 @@ export function TimelineView({
             <button
               type="button"
               onClick={duplicateActiveScene}
+              title="Make a copy of the selected scene right after it"
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
             >
               <Copy className="h-3.5 w-3.5" />
@@ -959,6 +989,7 @@ export function TimelineView({
               type="button"
               onClick={deleteActiveScene}
               disabled={project.scenes.length <= 1}
+              title="Delete the selected scene from the timeline"
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-35"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -1003,6 +1034,10 @@ export function TimelineView({
             <div className="flex items-center gap-2">
               <Music2 className="h-4 w-4 text-zinc-700" />
               <h2 className="text-sm font-semibold text-zinc-900">Audio Mixer</h2>
+              <HelpTip
+                label="Audio Mixer & Auto-Duck"
+                text="Balance your voiceover and background music. Turn on Auto-duck voice so music automatically lowers whenever you speak."
+              />
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -1098,7 +1133,7 @@ export function TimelineView({
                     aria-label="Background music volume"
                     className="studio-slider w-full disabled:opacity-40"
                   />
-                  <div className="mt-2.5 flex items-center gap-5 text-xs text-zinc-600">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-zinc-600">
                     <label className="flex cursor-pointer items-center gap-1.5">
                       <input
                         type="checkbox"
@@ -1106,7 +1141,16 @@ export function TimelineView({
                         onChange={(e) => onUpdateMusic({ loop: e.target.checked })}
                         className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
                       />
-                      Loop track
+                      Loop
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(project.backgroundMusic.fadeIn)}
+                        onChange={(e) => onUpdateMusic({ fadeIn: e.target.checked })}
+                        className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+                      />
+                      Fade in
                     </label>
                     <label className="flex cursor-pointer items-center gap-1.5">
                       <input
@@ -1115,9 +1159,38 @@ export function TimelineView({
                         onChange={(e) => onUpdateMusic({ fadeOut: e.target.checked })}
                         className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
                       />
-                      Fade out ending
+                      Fade out
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(project.backgroundMusic.autoDuck)}
+                        onChange={(e) => onUpdateMusic({ autoDuck: e.target.checked })}
+                        className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+                      />
+                      Auto-duck voice
                     </label>
                   </div>
+                  {project.backgroundMusic.autoDuck && (
+                    <div className="mt-2.5 rounded-lg border border-zinc-100 bg-zinc-50/70 px-3 py-2">
+                      <div className="mb-1 flex justify-between text-[11px]">
+                        <span className="text-zinc-600">Music level while speaking</span>
+                        <span className="font-mono text-zinc-500 tabular-nums">
+                          {Math.round((project.backgroundMusic.duckLevel ?? 0.3) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={0.7}
+                        step={0.05}
+                        value={project.backgroundMusic.duckLevel ?? 0.3}
+                        onChange={(e) => onUpdateMusic({ duckLevel: Number(e.target.value) })}
+                        aria-label="Auto-duck level while speaking"
+                        className="studio-slider w-full"
+                      />
+                    </div>
+                  )}
                 </>
               ) : (
                 <p className="text-xs leading-relaxed text-zinc-500">
@@ -1132,7 +1205,13 @@ export function TimelineView({
         <section className="rounded-xl border border-zinc-200 bg-white p-5">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-zinc-900">Draft Voiceover Pacing</h2>
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-sm font-semibold text-zinc-900">Draft Voiceover Pacing</h2>
+                <HelpTip
+                  label="Draft Speech Pacing"
+                  text="Uses your browser's built-in voice to read scenes out loud so you can test timing before recording your real voiceover."
+                />
+              </div>
               <p className="mt-0.5 text-xs text-zinc-500">
                 Free browser speech to test flow and pace scenes before recording your real voice.
               </p>

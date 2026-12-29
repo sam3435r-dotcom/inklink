@@ -10,7 +10,7 @@ import {
   Subtitles,
 } from 'lucide-react';
 import { type VideoProject } from '../types';
-import { formatTime, getTotalDuration } from '../lib/audio';
+import { formatTime, getCanvasDimensions, getTotalDuration } from '../lib/audio';
 import {
   exportProjectJson,
   exportScriptFile,
@@ -18,6 +18,7 @@ import {
   exportSrtCaptions,
   exportWhiteboardWebm,
 } from '../lib/exporters';
+import { HelpTip } from './HelpTip';
 
 interface ExportViewProps {
   project: VideoProject;
@@ -53,8 +54,8 @@ export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportVi
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const width = resolution === '1080p' ? 1920 : 1280;
-    const height = resolution === '1080p' ? 1080 : 720;
+    const aspectRatio = project.settings.aspectRatio ?? '16:9';
+    const { width, height } = getCanvasDimensions(aspectRatio, resolution);
 
     try {
       const filename = await exportWhiteboardWebm({
@@ -93,7 +94,7 @@ export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportVi
           Export Production Package
         </h1>
         <p className="mt-1.5 text-sm text-zinc-500">
-          {project.title} · {project.scenes.length} scenes · {formatTime(totalSec)} ·{' '}
+          {project.title} · {project.settings.aspectRatio ?? '16:9'} · {project.scenes.length} scenes · {formatTime(totalSec)} ·{' '}
           {audioBlob && musicBlob && !project.backgroundMusic?.muted
             ? 'Voiceover + music mix'
             : audioBlob
@@ -114,6 +115,10 @@ export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportVi
               <h2 className="text-lg font-semibold tracking-tight">
                 Whiteboard Video Preview (.webm)
               </h2>
+              <HelpTip
+                label="Video Export (.webm)"
+                text="Records your live whiteboard animation, voiceover, music mix, captions, and any attached video clip directly in your browser. Works best in Chrome or Edge."
+              />
             </div>
             <p className="mt-2 text-sm leading-relaxed text-zinc-600">
               Renders the full animated whiteboard sequence in real time using your chosen board theme, marker ink, stroke pacing, and synced voiceover audio track.
@@ -125,6 +130,7 @@ export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportVi
                   type="button"
                   disabled={recording}
                   onClick={() => setResolution('720p')}
+                  title="Faster export, smaller file size (great for quick previews and mobile sharing)"
                   className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                     resolution === '720p'
                       ? 'bg-white text-zinc-900 shadow-sm'
@@ -137,6 +143,7 @@ export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportVi
                   type="button"
                   disabled={recording}
                   onClick={() => setResolution('1080p')}
+                  title="Sharp Full HD output ideal for YouTube uploads"
                   className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                     resolution === '1080p'
                       ? 'bg-white text-zinc-900 shadow-sm'

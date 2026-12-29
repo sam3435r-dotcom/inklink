@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   MARKER_COLORS,
+  type AspectRatio,
   type BoardTheme,
   type CaptionPosition,
   type CaptionStyle,
@@ -20,9 +21,11 @@ import {
 import {
   formatTime,
   getActiveSceneIndex,
+  getCanvasDimensions,
   getTotalDuration,
 } from '../lib/audio';
 import { renderWhiteboardFrame } from '../lib/whiteboardRenderer';
+import { HelpTip } from './HelpTip';
 
 interface PreviewViewProps {
   project: VideoProject;
@@ -79,6 +82,8 @@ export function PreviewView({
   const activeIdx = getActiveSceneIndex(project.scenes, currentTime);
   const activeScene = project.scenes[activeIdx];
   const { settings } = project;
+  const aspectRatio: AspectRatio = settings.aspectRatio ?? '16:9';
+  const canvasDims = getCanvasDimensions(aspectRatio, '720p');
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -134,15 +139,25 @@ export function PreviewView({
         {/* Left: Dominant 16:9 Whiteboard Stage */}
         <div className="lg:col-span-9">
           <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
-            <div className="relative aspect-video w-full">
-              <canvas
-                ref={canvasRef}
-                width={1280}
-                height={720}
-                onClick={onTogglePlay}
-                className="block h-full w-full cursor-pointer"
-                aria-label="Interactive whiteboard preview canvas"
-              />
+            <div className="flex w-full items-center justify-center bg-zinc-900/5">
+              <div
+                className={
+                  aspectRatio === '9:16'
+                    ? 'relative aspect-[9/16] h-[540px] max-h-[68vh] w-auto shadow-md'
+                    : aspectRatio === '1:1'
+                      ? 'relative aspect-square h-[520px] max-h-[68vh] w-auto shadow-md'
+                      : 'relative aspect-video w-full'
+                }
+              >
+                <canvas
+                  ref={canvasRef}
+                  width={canvasDims.width}
+                  height={canvasDims.height}
+                  onClick={onTogglePlay}
+                  className="block h-full w-full cursor-pointer bg-white"
+                  aria-label="Interactive whiteboard preview canvas"
+                />
+              </div>
             </div>
 
             {/* Playback & Scrubber Bar */}
@@ -297,7 +312,46 @@ export function PreviewView({
         {/* Right: Board Styling Inspector */}
         <aside className="space-y-6 lg:col-span-3">
           <div>
-            <h2 className="text-sm font-semibold text-zinc-900">Board Style</h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-semibold text-zinc-900">Video Format</h2>
+              <HelpTip
+                label="Video Format"
+                text="Switch framing between YouTube (16:9), Shorts/Reels/TikTok (9:16), or Square (1:1). Export matches this exact size."
+              />
+            </div>
+            <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1">
+              {(
+                [
+                  { id: '16:9', label: '16:9', sub: 'YouTube' },
+                  { id: '9:16', label: '9:16', sub: 'Shorts' },
+                  { id: '1:1', label: '1:1', sub: 'Square' },
+                ] as Array<{ id: AspectRatio; label: string; sub: string }>
+              ).map((fmt) => (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ aspectRatio: fmt.id })}
+                  className={`flex flex-col items-center rounded-md px-1.5 py-1.5 text-center transition-colors ${
+                    aspectRatio === fmt.id
+                      ? 'bg-white text-zinc-900 shadow-sm'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  <span className="font-mono text-xs font-semibold tabular-nums">{fmt.label}</span>
+                  <span className="text-[10px] text-zinc-500">{fmt.sub}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="border-t border-zinc-200 pt-5">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-semibold text-zinc-900">Board Style</h2>
+              <HelpTip
+                label="Board Style"
+                text="Choose the background surface for your whiteboard scenes: clean white paper, warm cream, or dark chalkboard."
+              />
+            </div>
             <div className="mt-3 space-y-2">
               {BOARD_THEMES.map((theme) => {
                 const active = settings.boardTheme === theme.id;
@@ -351,7 +405,13 @@ export function PreviewView({
           </div>
 
           <div className="border-t border-zinc-200 pt-5">
-            <h3 className="text-sm font-semibold text-zinc-900">Draw Pacing</h3>
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-sm font-semibold text-zinc-900">Draw Pacing</h3>
+              <HelpTip
+                label="Draw Pacing"
+                text="Voice Sync advances marker strokes as you speak and pauses during silences. Natural, Fast, and Instant draw at fixed speeds."
+              />
+            </div>
             <div className="mt-2.5 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1">
               {DRAW_SPEEDS.map((sp) => (
                 <button
@@ -378,7 +438,13 @@ export function PreviewView({
           </div>
 
           <div className="border-t border-zinc-200 pt-5 space-y-3">
-            <h3 className="text-sm font-semibold text-zinc-900">Overlays</h3>
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-sm font-semibold text-zinc-900">Overlays</h3>
+              <HelpTip
+                label="Overlays"
+                text="Toggle burned-in captions, top scene cue headlines, and the animated marker pen cursor."
+              />
+            </div>
             <label className="flex cursor-pointer items-center justify-between text-sm text-zinc-700">
               <span>Live captions</span>
               <input
