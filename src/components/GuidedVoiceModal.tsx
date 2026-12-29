@@ -8,6 +8,7 @@ import {
   Pencil,
   Play,
   RotateCcw,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -22,6 +23,7 @@ interface GuidedVoiceModalProps {
   boardTheme: BoardTheme;
   markerColor: string;
   onUpdateNarration: (sceneId: string, narration: string) => void;
+  onMatchDrawing?: (sceneId: string, captionText: string) => void;
   onClose: () => void;
   onComplete: (result: {
     blob: Blob;
@@ -42,6 +44,7 @@ export function GuidedVoiceModal({
   boardTheme,
   markerColor,
   onUpdateNarration,
+  onMatchDrawing,
   onClose,
   onComplete,
 }: GuidedVoiceModalProps) {
@@ -458,18 +461,36 @@ export function GuidedVoiceModal({
                   {activeScene.narration || activeScene.textCue || activeScene.title}
                 </p>
                 {!isRecording && !isAssembling && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDraftNarration(activeScene.narration ?? '');
-                      setIsEditingCaption(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900"
-                    title="Edit this caption before or after recording"
-                  >
-                    <Pencil className="h-3 w-3" />
-                    Edit caption
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftNarration(activeScene.narration ?? '');
+                        setIsEditingCaption(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900"
+                      title="Edit this caption before or after recording"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Edit caption
+                    </button>
+                    {onMatchDrawing && !activeScene.customImageDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onMatchDrawing(
+                            activeScene.id,
+                            activeScene.narration || activeScene.textCue || activeScene.title
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100"
+                        title="Redraw this scene's board sketch to match the caption text"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        Match drawing
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}

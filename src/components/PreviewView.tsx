@@ -510,6 +510,21 @@ export function PreviewView({
               />
             </label>
             <label className="flex cursor-pointer items-center justify-between text-sm text-zinc-700">
+              <span className="inline-flex items-center gap-1.5">
+                Story beat pop-ups
+                <HelpTip
+                  label="Story beat pop-ups"
+                  text="Automatically animates hand-drawn icons, stat badges, and keyword callouts on the board right as you speak matching words in your caption."
+                />
+              </span>
+              <input
+                type="checkbox"
+                checked={settings.showStoryBeats !== false}
+                onChange={(e) => onUpdateSettings({ showStoryBeats: e.target.checked })}
+                className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between text-sm text-zinc-700">
               <span>Animated pen cursor</span>
               <input
                 type="checkbox"

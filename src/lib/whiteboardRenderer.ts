@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { getActiveSceneIndex, splitNarrationToCaption } from './audio';
 import { TRACE_BOX, traceImageElementToDoodle, type TraceDetail } from './imageToSketch';
+import { drawStoryBeatsOverlay } from './storyBeats';
 
 export const BOARD_PALETTES: Record<
   BoardTheme,
@@ -813,23 +814,31 @@ export function renderWhiteboardFrame(
     ctx.fillText(`${String(sceneIdx + 1).padStart(2, '0')} / ${String(scenes.length).padStart(2, '0')}`, 28, 32);
     ctx.globalAlpha = 1;
 
-  // On-screen text cue at top right/center
+  // On-screen text cue at top center — writes in progressively with accent underline sweep
   if (showTextCue && scene.textCue) {
-    const cueAlpha = Math.min(1, drawProgress * 3.5);
+    const cueText = scene.textCue.toUpperCase();
+    const cueP = Math.max(0, Math.min(1, drawProgress * 3.0));
+    const visibleCount = Math.max(1, Math.ceil(cueText.length * cueP));
+    const lineP = Math.max(0, Math.min(1, (cueP - 0.12) / 0.88));
     ctx.save();
-    ctx.globalAlpha = cueAlpha;
+    ctx.globalAlpha = Math.min(1, cueP * 2.4);
     ctx.font = '700 28px "Patrick Hand", "DM Sans", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = primaryInk;
-    ctx.fillText(scene.textCue.toUpperCase(), 400, 42);
-    // Hand-drawn accent underline
-    const textW = Math.min(540, ctx.measureText(scene.textCue.toUpperCase()).width + 18);
+    ctx.fillText(cueText.slice(0, visibleCount), 400, 42);
+    // Hand-drawn accent underline sweeping left -> right
+    const textW = Math.min(540, ctx.measureText(cueText).width + 18);
     ctx.strokeStyle = accentInk;
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(400 - (textW / 2) * cueAlpha, 50);
-    ctx.quadraticCurveTo(400, 53, 400 + (textW / 2) * cueAlpha, 49);
+    ctx.moveTo(400 - textW / 2, 50);
+    ctx.quadraticCurveTo(
+      400 - textW / 2 + (textW * lineP) / 2,
+      53,
+      400 - textW / 2 + textW * lineP,
+      49
+    );
     ctx.stroke();
     ctx.restore();
   }
@@ -993,6 +1002,18 @@ export function renderWhiteboardFrame(
         : uploadedImg;
     ctx.drawImage(imageToDraw, dx, dy, dw, dh);
     ctx.restore();
+  }
+
+  // Animated caption-synced storytelling beats (icons, stats & keyword pop-ups around the board)
+  if (settings.showStoryBeats !== false && scene.narration) {
+    drawStoryBeatsOverlay(
+      ctx,
+      scene.narration,
+      captionProgress,
+      boardTheme,
+      primaryInk,
+      accentInk
+    );
   }
 
   if (penTip && showPenCursor && strokeProgress < 0.99) {

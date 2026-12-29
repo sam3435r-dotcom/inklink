@@ -215,6 +215,7 @@ export interface ProjectSettings {
   showCaptions: boolean;
   showTextCue: boolean;
   showPenCursor: boolean;
+  showStoryBeats?: boolean;
   drawSpeed: DrawSpeed;
   voiceoverVolume?: number;
   captionStyle?: CaptionStyle;

@@ -48,6 +48,7 @@ import { VideoClipPanel } from './VideoClipPanel';
 import { VoiceoverTunerPanel } from './VoiceoverTunerPanel';
 import { GuidedVoiceModal } from './GuidedVoiceModal';
 import { HelpTip } from './HelpTip';
+import { composeSketchFromDescription } from '../lib/sketchComposer';
 
 interface TimelineViewProps {
   project: VideoProject;
@@ -1358,6 +1359,18 @@ export function TimelineView({
           onUpdateNarration={(sceneId, narration) => {
             onUpdateScenes(
               project.scenes.map((s) => (s.id === sceneId ? { ...s, narration } : s)),
+              true
+            );
+          }}
+          onMatchDrawing={(sceneId, captionText) => {
+            onUpdateScenes(
+              project.scenes.map((s) => {
+                if (s.id !== sceneId || s.customImageDataUrl) return s;
+                return {
+                  ...s,
+                  doodle: composeSketchFromDescription(captionText, s.title, s.textCue),
+                };
+              }),
               true
             );
           }}
