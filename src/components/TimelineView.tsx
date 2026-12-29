@@ -8,6 +8,7 @@ import {
 } from 'react';
 import {
   Copy,
+  ListChecks,
   Mic,
   Music2,
   Pause,
@@ -45,6 +46,7 @@ import { type SpeechVoiceOption } from '../lib/speech';
 import { DoodleSvg } from './DoodleSvg';
 import { VideoClipPanel } from './VideoClipPanel';
 import { VoiceoverTunerPanel } from './VoiceoverTunerPanel';
+import { GuidedVoiceModal } from './GuidedVoiceModal';
 import { HelpTip } from './HelpTip';
 
 interface TimelineViewProps {
@@ -62,7 +64,13 @@ interface TimelineViewProps {
   onSeek: (time: number) => void;
   onTogglePlay: () => void;
   onSetPlaybackRate: (rate: number) => void;
-  onAttachAudio: (blob: Blob, fileName: string, duration: number, peaks: number[]) => Promise<void>;
+  onAttachAudio: (
+    blob: Blob,
+    fileName: string,
+    duration: number,
+    peaks: number[],
+    nextScenes?: Scene[]
+  ) => Promise<void>;
   onRemoveAudio: () => Promise<void>;
   onLoadRawVoiceover: () => Promise<Blob | null>;
   onApplyTunedVoiceover: (
@@ -141,6 +149,7 @@ export function TimelineView({
 
   const [audioError, setAudioError] = useState('');
   const [decoding, setDecoding] = useState(false);
+  const [guidedRecorderOpen, setGuidedRecorderOpen] = useState(false);
 
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -592,9 +601,20 @@ export function TimelineView({
                 onClick={startRecording}
                 disabled={decoding}
                 className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-zinc-900 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50"
+                title="Record one continuous voiceover take"
               >
                 <Mic className="h-4 w-4" />
                 Record Voice
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuidedRecorderOpen(true)}
+                disabled={decoding || project.scenes.length === 0}
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-sm font-medium text-blue-800 transition-colors hover:bg-blue-100 disabled:opacity-50"
+                title="Read one caption at a time with auto-trim, audio cleanup, and exact scene sync"
+              >
+                <ListChecks className="h-4 w-4" />
+                Record by Caption
               </button>
               {project.voiceover && (
                 <button
@@ -1329,6 +1349,28 @@ export function TimelineView({
           })}
         </div>
       </div>
+
+      {guidedRecorderOpen && (
+        <GuidedVoiceModal
+          scenes={project.scenes}
+          boardTheme={project.settings.boardTheme}
+          markerColor={project.settings.markerColor}
+          onClose={() => setGuidedRecorderOpen(false)}
+          onComplete={async ({ blob, duration, peaks, updatedScenes }) => {
+            const stamp = new Date().toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+            await onAttachAudio(
+              blob,
+              `Guided Voiceover ${stamp}`,
+              duration,
+              peaks,
+              updatedScenes
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

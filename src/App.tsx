@@ -633,7 +633,13 @@ export default function App() {
   );
 
   const handleAttachAudio = useCallback(
-    async (blob: Blob, fileName: string, duration: number, peaks: number[]) => {
+    async (
+      blob: Blob,
+      fileName: string,
+      duration: number,
+      peaks: number[],
+      nextScenes?: Scene[]
+    ) => {
       if (!activeProject) return;
       await Promise.all([
         saveVoiceoverBlob(activeProject.id, blob),
@@ -647,6 +653,7 @@ export default function App() {
       setIsPlaying(false);
       updateActiveProject({
         ...activeProject,
+        scenes: nextScenes ?? activeProject.scenes,
         voiceover: {
           fileName,
           mimeType: blob.type || 'audio/mpeg',
@@ -662,7 +669,11 @@ export default function App() {
         },
         updatedAt: Date.now(),
       });
-      showToast('Voiceover attached · Draw pacing synced to your voice');
+      showToast(
+        nextScenes
+          ? 'Caption recordings merged & synced to your voice'
+          : 'Voiceover attached · Draw pacing synced to your voice'
+      );
     },
     [activeProject, audioUrl, updateActiveProject]
   );
