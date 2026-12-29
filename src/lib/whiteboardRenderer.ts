@@ -8,6 +8,7 @@ import {
   type VoiceoverMeta,
 } from '../types';
 import { getActiveSceneIndex, splitNarrationToCaption } from './audio';
+import { traceImageElementToDoodle } from './imageToSketch';
 
 export const BOARD_PALETTES: Record<
   BoardTheme,
@@ -220,6 +221,7 @@ function getScenePrimitives(scene: Scene): SampledPrimitive[] {
 }
 
 const imageCache = new Map<string, HTMLImageElement>();
+const tracedImageCache = new Map<string, SampledPrimitive[]>();
 
 function getLoadedImage(dataUrl: string): HTMLImageElement | null {
   const existing = imageCache.get(dataUrl);
@@ -228,6 +230,16 @@ function getLoadedImage(dataUrl: string): HTMLImageElement | null {
   img.src = dataUrl;
   imageCache.set(dataUrl, img);
   return null;
+}
+
+function getTracedImagePrimitives(dataUrl: string, img: HTMLImageElement): SampledPrimitive[] {
+  const cached = tracedImageCache.get(dataUrl);
+  if (cached) return cached;
+  const traced = traceImageElementToDoodle(img, 'balanced');
+  const sampled = traced.elements.map(sampleElement);
+  if (tracedImageCache.size > 24) tracedImageCache.clear();
+  tracedImageCache.set(dataUrl, sampled);
+  return sampled;
 }
 
 function drawBoardBackground(
@@ -596,45 +608,33 @@ export function renderWhiteboardFrame(
 
   let penTip: { x: number; y: number } | null = null;
 
-  if (scene.customImageDataUrl) {
-    const img = getLoadedImage(scene.customImageDataUrl);
-    if (img) {
-      const boxX = 110;
-      const boxY = 66;
-      const boxW = 580;
-      const boxH = 290;
-      const imgAspect = img.naturalWidth / Math.max(1, img.naturalHeight);
-      let dw = boxW;
-      let dh = dw / imgAspect;
-      if (dh > boxH) {
-        dh = boxH;
-        dw = dh * imgAspect;
-      }
-      const dx = boxX + (boxW - dw) / 2;
-      const dy = boxY + (boxH - dh) / 2;
+  // Choose real traced vector strokes:
+  // 1) If uploaded photo was already traced (customImageTraceDetail set), draw its saved strokes directly.
+  // 2) If uploaded photo predates tracing (customImageDataUrl set without customImageTraceDetail), trace it on the fly.
+  // 3) Otherwise draw the scene's saved doodle.
+  const hasSavedDoodle = Boolean(scene.doodle && scene.doodle.elements.length > 0);
+  const uploadedImg = scene.customImageDataUrl ? getLoadedImage(scene.customImageDataUrl) : null;
+  const isAlreadyTracedUpload = Boolean(scene.customImageDataUrl && scene.customImageTraceDetail);
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(dx, dy, dw * drawProgress, dh);
-      ctx.clip();
-      if (boardTheme === 'chalkboard') {
-        ctx.filter = 'invert(1) contrast(1.15)';
-        ctx.globalCompositeOperation = 'screen';
-      } else {
-        ctx.globalCompositeOperation = 'multiply';
-      }
-      ctx.drawImage(img, dx, dy, dw, dh);
-      ctx.restore();
-
-      if (showPenCursor && drawProgress > 0.01 && drawProgress < 0.99) {
-        penTip = { x: dx + dw * drawProgress, y: dy + dh * (0.45 + Math.sin(drawProgress * 28) * 0.28) };
-      }
+  let primitives: SampledPrimitive[] = [];
+  if (scene.customImageDataUrl && !isAlreadyTracedUpload) {
+    if (uploadedImg) {
+      primitives = getTracedImagePrimitives(scene.customImageDataUrl, uploadedImg);
     }
-  } else {
-    // Progressive vector doodle stroke animation
-    const primitives = getScenePrimitives(scene);
+  } else if (hasSavedDoodle) {
+    primitives = getScenePrimitives(scene);
+  } else if (scene.customImageDataUrl && uploadedImg) {
+    primitives = getTracedImagePrimitives(scene.customImageDataUrl, uploadedImg);
+  }
+
+  // If user enabled "Blend Photo", gently fade in original photo shading AFTER outlines finish drawing
+  const strokeEndFrac = scene.customImageBlend && uploadedImg ? 0.78 : 1;
+  const strokeProgress = Math.max(0, Math.min(1, drawProgress / strokeEndFrac));
+
+  if (primitives.length > 0) {
+    // Progressive vector doodle / traced-photo stroke animation
     const totalLength = primitives.reduce((sum, p) => sum + p.length, 0);
-    let remaining = totalLength * drawProgress;
+    let remaining = totalLength * strokeProgress;
 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -739,7 +739,36 @@ export function renderWhiteboardFrame(
     }
   }
 
-  if (penTip && showPenCursor && drawProgress < 0.99) {
+  // Optional photo color/shading fade-in after traced outlines finish drawing
+  if (scene.customImageBlend && uploadedImg && drawProgress > 0.72) {
+    const fadeAlpha = Math.min(0.88, ((drawProgress - 0.72) / 0.28) * 0.88);
+    const boxX = 110;
+    const boxY = 66;
+    const boxW = 580;
+    const boxH = 290;
+    const imgAspect = uploadedImg.naturalWidth / Math.max(1, uploadedImg.naturalHeight);
+    let dw = boxW;
+    let dh = dw / imgAspect;
+    if (dh > boxH) {
+      dh = boxH;
+      dw = dh * imgAspect;
+    }
+    const dx = boxX + (boxW - dw) / 2;
+    const dy = boxY + (boxH - dh) / 2;
+
+    ctx.save();
+    ctx.globalAlpha = fadeAlpha;
+    if (boardTheme === 'chalkboard') {
+      ctx.filter = 'invert(1) contrast(1.1)';
+      ctx.globalCompositeOperation = 'screen';
+    } else {
+      ctx.globalCompositeOperation = 'multiply';
+    }
+    ctx.drawImage(uploadedImg, dx, dy, dw, dh);
+    ctx.restore();
+  }
+
+  if (penTip && showPenCursor && strokeProgress < 0.99) {
     drawPenCursor(ctx, penTip.x, penTip.y, boardTheme, accentInk);
   }
 

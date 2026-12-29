@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { type Scene, type SceneDoodle, type VideoProject } from '../types';
 import { formatTime, getTotalDuration } from '../lib/audio';
+import { traceImageDataUrlToDoodle, type TraceDetail } from '../lib/imageToSketch';
 import { composeSketchFromDescription } from '../lib/sketchComposer';
 import { makeId } from '../lib/storage';
 import { DoodleSvg } from './DoodleSvg';
@@ -216,6 +217,32 @@ export function StoryboardView({
     fileInputRef.current?.click();
   };
 
+  const retraceUploadedImage = async (scene: Scene, detail: TraceDetail) => {
+    if (!scene.customImageDataUrl) return;
+    setErrorMsg('');
+    setGeneratingIds((prev) => ({ ...prev, [scene.id]: true }));
+    try {
+      const traced = await traceImageDataUrlToDoodle(scene.customImageDataUrl, detail);
+      if (traced.elements.length === 0) {
+        setErrorMsg('No strong outlines found in this image. Try a higher contrast photo or Detailed mode.');
+        updateScene(scene.id, { customImageTraceDetail: detail });
+        return;
+      }
+      updateScene(scene.id, {
+        doodle: traced,
+        customImageTraceDetail: detail,
+      });
+    } catch {
+      setErrorMsg('Could not trace outlines from this image.');
+    } finally {
+      setGeneratingIds((prev) => {
+        const copy = { ...prev };
+        delete copy[scene.id];
+        return copy;
+      });
+    }
+  };
+
   const handleImageSelected = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     const targetId = uploadTargetRef.current;
@@ -226,9 +253,31 @@ export function StoryboardView({
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        updateScene(targetId, { customImageDataUrl: reader.result });
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const dataUrl = reader.result;
+      setErrorMsg('');
+      setGeneratingIds((prev) => ({ ...prev, [targetId]: true }));
+      try {
+        const traced = await traceImageDataUrlToDoodle(dataUrl, 'balanced');
+        updateScene(targetId, {
+          customImageDataUrl: dataUrl,
+          customImageTraceDetail: 'balanced',
+          customImageBlend: false,
+          ...(traced.elements.length > 0 ? { doodle: traced } : {}),
+        });
+      } catch {
+        updateScene(targetId, {
+          customImageDataUrl: dataUrl,
+          customImageTraceDetail: 'balanced',
+          customImageBlend: false,
+        });
+      } finally {
+        setGeneratingIds((prev) => {
+          const copy = { ...prev };
+          delete copy[targetId];
+          return copy;
+        });
       }
     };
     reader.readAsDataURL(file);
@@ -432,6 +481,7 @@ export function StoryboardView({
                     <DoodleSvg
                       doodle={scene.doodle}
                       customImageDataUrl={scene.customImageDataUrl}
+                      customImageBlend={scene.customImageBlend}
                       boardTheme={project.settings.boardTheme}
                       markerColor={project.settings.markerColor}
                       alt={scene.sketchDescription || scene.title}
@@ -439,7 +489,7 @@ export function StoryboardView({
                     {isGenerating && (
                       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/85 backdrop-blur-[1px]">
                         <Loader2 className="h-5 w-5 animate-spin text-blue-700" />
-                        <span className="text-xs font-medium text-zinc-700">Drawing sketch...</span>
+                        <span className="text-xs font-medium text-zinc-700">Tracing picture into ink strokes...</span>
                       </div>
                     )}
                   </div>
@@ -481,6 +531,59 @@ export function StoryboardView({
                       AI · Soon
                     </button>
                   </div>
+
+                  {scene.customImageDataUrl && (
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-2 text-[11px]">
+                      <div className="flex items-center gap-1">
+                        <span className="mr-1 font-medium text-zinc-500">Trace:</span>
+                        {(['light', 'balanced', 'detailed'] as TraceDetail[]).map((level) => {
+                          const active = (scene.customImageTraceDetail ?? 'balanced') === level;
+                          return (
+                            <button
+                              key={level}
+                              type="button"
+                              disabled={isGenerating}
+                              onClick={() => void retraceUploadedImage(scene, level)}
+                              className={`rounded px-1.5 py-0.5 capitalize transition-colors ${
+                                active
+                                  ? 'bg-zinc-900 font-medium text-white'
+                                  : 'bg-white text-zinc-600 hover:bg-zinc-100'
+                              }`}
+                            >
+                              {level}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        <label className="flex cursor-pointer items-center gap-1 text-zinc-600">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(scene.customImageBlend)}
+                            onChange={(e) =>
+                              updateScene(scene.id, { customImageBlend: e.target.checked })
+                            }
+                            className="h-3 w-3 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+                          />
+                          Blend photo
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateScene(scene.id, {
+                              customImageDataUrl: undefined,
+                              customImageBlend: false,
+                              customImageTraceDetail: undefined,
+                            })
+                          }
+                          className="text-zinc-400 hover:text-red-600"
+                          title="Keep traced drawing strokes and drop original photo file"
+                        >
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-col justify-between gap-4 lg:col-span-7">

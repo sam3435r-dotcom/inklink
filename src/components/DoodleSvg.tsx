@@ -8,6 +8,7 @@ import {
 interface DoodleSvgProps {
   doodle?: SceneDoodle;
   customImageDataUrl?: string;
+  customImageBlend?: boolean;
   boardTheme?: BoardTheme;
   markerColor?: string;
   className?: string;
@@ -17,6 +18,7 @@ interface DoodleSvgProps {
 export function DoodleSvg({
   doodle,
   customImageDataUrl,
+  customImageBlend = false,
   boardTheme = 'white',
   markerColor = '#141414',
   className = '',
@@ -26,7 +28,9 @@ export function DoodleSvg({
   const primaryInk = getEffectivePrimaryColor(boardTheme, markerColor);
   const accentInk = getEffectiveAccentColor(boardTheme, markerColor);
 
-  if (customImageDataUrl) {
+  const hasDoodle = Boolean(doodle && doodle.elements.length > 0);
+
+  if (customImageDataUrl && (!hasDoodle || customImageBlend)) {
     return (
       <div
         className={`relative flex items-center justify-center overflow-hidden ${className}`}

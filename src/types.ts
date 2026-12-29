@@ -125,6 +125,8 @@ export interface Scene {
   endTime: number;
   doodle?: SceneDoodle;
   customImageDataUrl?: string;
+  customImageBlend?: boolean;
+  customImageTraceDetail?: 'light' | 'balanced' | 'detailed';
   transition?: SceneTransition;
   cameraMotion?: CameraMotion;
 }
