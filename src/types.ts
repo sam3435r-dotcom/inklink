@@ -110,6 +110,11 @@ export interface SceneDoodle {
   elements: DoodleElement[];
 }
 
+export type SceneTransition = 'fade' | 'slide-left' | 'wipe' | 'zoom' | 'cut';
+export type CameraMotion = 'none' | 'zoom-in' | 'zoom-out' | 'pan-right';
+export type CaptionStyle = 'bar' | 'outline' | 'highlight' | 'minimal';
+export type CaptionPosition = 'bottom' | 'center' | 'top';
+
 export interface Scene {
   id: string;
   title: string;
@@ -120,6 +125,8 @@ export interface Scene {
   endTime: number;
   doodle?: SceneDoodle;
   customImageDataUrl?: string;
+  transition?: SceneTransition;
+  cameraMotion?: CameraMotion;
 }
 
 export type VoiceoverTunePreset =
@@ -196,6 +203,8 @@ export interface ProjectSettings {
   showPenCursor: boolean;
   drawSpeed: DrawSpeed;
   voiceoverVolume?: number;
+  captionStyle?: CaptionStyle;
+  captionPosition?: CaptionPosition;
 }
 
 export interface VideoProject {

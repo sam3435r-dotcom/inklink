@@ -102,6 +102,10 @@ export default function App() {
   const [isMuted, setIsMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
 
+  // Undo / Redo editing history stack for scene cuts, splits, effects & deletes
+  const [pastScenes, setPastScenes] = useState<Scene[][]>([]);
+  const [futureScenes, setFutureScenes] = useState<Scene[][]>([]);
+
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0],
     [projects, activeProjectId]
@@ -136,6 +140,8 @@ export default function App() {
     let createdClipUrl: string | null = null;
     setIsPlaying(false);
     setCurrentTime(0);
+    setPastScenes([]);
+    setFutureScenes([]);
     stopDraftSpeech();
     spokenSceneIdxRef.current = -1;
 
@@ -550,8 +556,12 @@ export default function App() {
   );
 
   const handleUpdateScenes = useCallback(
-    (scenes: Scene[]) => {
+    (scenes: Scene[], recordHistory = false) => {
       if (!activeProject) return;
+      if (recordHistory) {
+        setPastScenes((prev) => [...prev.slice(-24), activeProject.scenes]);
+        setFutureScenes([]);
+      }
       // Keep any scene-synced external video clip locked automatically when scene cuts change
       let nextClip = activeProject.videoClip;
       if (nextClip && nextClip.syncMode === 'scene' && nextClip.sceneId) {
@@ -564,6 +574,48 @@ export default function App() {
     },
     [activeProject, updateActiveProject]
   );
+
+  const handleUndo = useCallback(() => {
+    if (!activeProject || pastScenes.length === 0) return;
+    const previous = pastScenes[pastScenes.length - 1];
+    setPastScenes((prev) => prev.slice(0, -1));
+    setFutureScenes((prev) => [activeProject.scenes, ...prev.slice(0, 24)]);
+    updateActiveProject({ ...activeProject, scenes: previous, updatedAt: Date.now() });
+    showToast('Undid last edit');
+  }, [activeProject, pastScenes, updateActiveProject]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeProject || futureScenes.length === 0) return;
+    const next = futureScenes[0];
+    setFutureScenes((prev) => prev.slice(1));
+    setPastScenes((prev) => [...prev.slice(-24), activeProject.scenes]);
+    updateActiveProject({ ...activeProject, scenes: next, updatedAt: Date.now() });
+    showToast('Redid edit');
+  }, [activeProject, futureScenes, updateActiveProject]);
+
+  // Global editing shortcuts: Space (Play/Pause), Ctrl/Cmd+Z (Undo), Ctrl/Cmd+Shift+Z (Redo)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target;
+      const inField =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable);
+      if (inField) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if (e.code === 'Space' && (view === 'timeline' || view === 'preview')) {
+        e.preventDefault();
+        handleTogglePlay();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo, handleTogglePlay, view]);
 
   const handleUpdateSettings = useCallback(
     (patch: Partial<ProjectSettings>) => {
@@ -1022,6 +1074,10 @@ export default function App() {
             onSetDraftSpeechVoice={setDraftSpeechVoiceURI}
             onSetDraftSpeechAutoPace={setDraftSpeechAutoPace}
             onUpdateScenes={handleUpdateScenes}
+            canUndo={pastScenes.length > 0}
+            canRedo={futureScenes.length > 0}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
           />
         )}
 

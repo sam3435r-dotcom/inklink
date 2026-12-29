@@ -7,25 +7,32 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
+  Copy,
   Mic,
   Music2,
   Pause,
   Play,
+  Redo2,
   RotateCcw,
+  Scissors,
   SkipForward,
   Square,
   Trash2,
+  Undo2,
   Upload,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import {
   type BackgroundMusicMeta,
+  type CameraMotion,
   type Scene,
+  type SceneTransition,
   type VideoClipMeta,
   type VideoProject,
   type VoiceoverTuneSettings,
 } from '../types';
+import { makeId } from '../lib/storage';
 import {
   decodeAudioPeaks,
   distributeScenesEvenly,
@@ -74,7 +81,11 @@ interface TimelineViewProps {
   onToggleDraftSpeech: (enabled: boolean) => void;
   onSetDraftSpeechVoice: (voiceURI: string) => void;
   onSetDraftSpeechAutoPace: (enabled: boolean) => void;
-  onUpdateScenes: (scenes: Scene[]) => void;
+  onUpdateScenes: (scenes: Scene[], recordHistory?: boolean) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
 const SCENE_TINTS = [
@@ -116,6 +127,10 @@ export function TimelineView({
   onSetDraftSpeechVoice,
   onSetDraftSpeechAutoPace,
   onUpdateScenes,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
 }: TimelineViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
@@ -144,9 +159,11 @@ export function TimelineView({
 
   // Dragging boundary handle between scene[idx] and scene[idx+1]
   const [draggingBoundary, setDraggingBoundary] = useState<number | null>(null);
+  const [timelineZoom, setTimelineZoom] = useState<number>(1);
 
   const totalSec = getTotalDuration(project.scenes, project.voiceover?.duration);
   const activeSceneIdx = getActiveSceneIndex(project.scenes, currentTime);
+  const activeScene = project.scenes[activeSceneIdx];
 
   // Draw waveform onto high-DPI canvas
   useEffect(() => {
@@ -195,7 +212,7 @@ export function TimelineView({
       ctx.textAlign = 'center';
       ctx.fillText('Upload an audio file or record narration to visualize the waveform', w / 2, h / 2 + 4);
     }
-  }, [project.voiceover, totalSec, currentTime]);
+  }, [project.voiceover, totalSec, currentTime, timelineZoom]);
 
   const stopMicMeter = () => {
     cancelAnimationFrame(meterRafRef.current);
@@ -410,7 +427,98 @@ export function TimelineView({
     setTimeout(() => setSyncFlash(''), 1800);
   }, [activeSceneIdx, currentTime, project.scenes, totalSec, onUpdateScenes]);
 
-  // Keyboard shortcut: press N while listening to tap Next Scene
+  // Split active scene right at current playhead position (CapCut-style razor cut)
+  const splitSceneAtPlayhead = useCallback(() => {
+    const sc = project.scenes[activeSceneIdx];
+    if (!sc) return;
+    const minPart = 0.8;
+    const cut = Math.round(currentTime * 100) / 100;
+    if (cut <= sc.startTime + minPart || cut >= sc.endTime - minPart) {
+      setSyncFlash('Move playhead inside a scene (at least 0.8s from edges) to split.');
+      setTimeout(() => setSyncFlash(''), 2000);
+      return;
+    }
+
+    const ratio = (cut - sc.startTime) / Math.max(0.5, sc.endTime - sc.startTime);
+    const words = sc.narration.trim().split(/\s+/).filter(Boolean);
+    let leftText = sc.narration;
+    let rightText = '';
+    if (words.length >= 2) {
+      const splitIdx = Math.max(1, Math.min(words.length - 1, Math.round(words.length * ratio)));
+      leftText = words.slice(0, splitIdx).join(' ');
+      rightText = words.slice(splitIdx).join(' ');
+    }
+
+    const firstHalf: Scene = { ...sc, endTime: cut, narration: leftText };
+    const secondHalf: Scene = {
+      ...sc,
+      id: makeId('scene'),
+      title: `${sc.title} (Part 2)`,
+      startTime: cut,
+      endTime: sc.endTime,
+      narration: rightText || sc.narration,
+    };
+
+    const next = [
+      ...project.scenes.slice(0, activeSceneIdx),
+      firstHalf,
+      secondHalf,
+      ...project.scenes.slice(activeSceneIdx + 1),
+    ];
+    onUpdateScenes(next, true);
+    setSyncFlash(`Split "${sc.title}" at ${formatTime(cut)}`);
+    setTimeout(() => setSyncFlash(''), 1800);
+  }, [activeSceneIdx, currentTime, project.scenes, onUpdateScenes]);
+
+  const duplicateActiveScene = () => {
+    const sc = project.scenes[activeSceneIdx];
+    if (!sc) return;
+    const dur = Math.max(2, Math.round((sc.endTime - sc.startTime) * 10) / 10);
+    const clone: Scene = {
+      ...sc,
+      id: makeId('scene'),
+      title: `${sc.title} (Copy)`,
+      startTime: sc.endTime,
+      endTime: Math.round((sc.endTime + dur) * 10) / 10,
+    };
+    const shifted = project.scenes.slice(activeSceneIdx + 1).map((s) => ({
+      ...s,
+      startTime: Math.round((s.startTime + dur) * 10) / 10,
+      endTime: Math.round((s.endTime + dur) * 10) / 10,
+    }));
+    const next = [...project.scenes.slice(0, activeSceneIdx + 1), clone, ...shifted];
+    onUpdateScenes(next, true);
+    setSyncFlash(`Duplicated "${sc.title}"`);
+    setTimeout(() => setSyncFlash(''), 1800);
+  };
+
+  const deleteActiveScene = () => {
+    if (project.scenes.length <= 1) return;
+    const remaining = project.scenes.filter((_, idx) => idx !== activeSceneIdx);
+    let cursor = 0;
+    const packed = remaining.map((s) => {
+      const dur = Math.max(1, Math.round((s.endTime - s.startTime) * 10) / 10);
+      const startTime = Math.round(cursor * 10) / 10;
+      const endTime = Math.round((cursor + dur) * 10) / 10;
+      cursor = endTime;
+      return { ...s, startTime, endTime };
+    });
+    onUpdateScenes(packed, true);
+    onSeek(Math.max(0, Math.min(cursor, currentTime)));
+  };
+
+  const patchActiveScene = (patch: Partial<Scene>, applyAll = false) => {
+    const next = project.scenes.map((s, idx) =>
+      applyAll || idx === activeSceneIdx ? { ...s, ...patch } : s
+    );
+    onUpdateScenes(next, true);
+    if (applyAll) {
+      setSyncFlash('Applied effect to all scenes');
+      setTimeout(() => setSyncFlash(''), 1600);
+    }
+  };
+
+  // Keyboard shortcuts: N = Next Scene cut, S = Split at playhead
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (
@@ -420,14 +528,19 @@ export function TimelineView({
       ) {
         return;
       }
-      if (e.key.toLowerCase() === 'n') {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'n') {
         e.preventDefault();
         stampNextScene();
+      } else if (k === 's') {
+        e.preventDefault();
+        splitSceneAtPlayhead();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [stampNextScene]);
+  }, [stampNextScene, splitSceneAtPlayhead]);
 
   const playheadPct = Math.min(100, Math.max(0, (currentTime / Math.max(0.1, totalSec)) * 100));
 
@@ -555,23 +668,56 @@ export function TimelineView({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center rounded-lg border border-zinc-200 bg-white p-0.5">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 hover:bg-zinc-100 disabled:opacity-35"
+              title="Undo (Ctrl+Z)"
+              aria-label="Undo edit"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 hover:bg-zinc-100 disabled:opacity-35"
+              title="Redo (Ctrl+Shift+Z)"
+              aria-label="Redo edit"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={splitSceneAtPlayhead}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-50"
+            title="Split current scene at playhead (Shortcut: S)"
+          >
+            <Scissors className="h-3.5 w-3.5" />
+            Split (S)
+          </button>
+
           <button
             type="button"
             onClick={stampNextScene}
             disabled={activeSceneIdx >= project.scenes.length - 1}
-            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-800 transition-colors hover:bg-blue-100 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-medium text-blue-800 transition-colors hover:bg-blue-100 disabled:opacity-40"
             title="Shortcut: press N while listening"
           >
-            <SkipForward className="h-4 w-4" />
-            Next Scene (N)
+            <SkipForward className="h-3.5 w-3.5" />
+            Next Cut (N)
           </button>
 
           <select
             value={playbackRate}
             onChange={(e) => onSetPlaybackRate(Number(e.target.value))}
             aria-label="Playback speed"
-            className="rounded-lg border border-zinc-200 bg-white px-2.5 py-2 font-mono text-xs text-zinc-700 focus:border-blue-600 focus:outline-none"
+            className="rounded-lg border border-zinc-200 bg-white px-2 py-2 font-mono text-xs text-zinc-700 focus:border-blue-600 focus:outline-none"
           >
             <option value={0.75}>0.75x</option>
             <option value={1}>1.0x</option>
@@ -579,9 +725,21 @@ export function TimelineView({
             <option value={1.5}>1.5x</option>
           </select>
 
+          <select
+            value={timelineZoom}
+            onChange={(e) => setTimelineZoom(Number(e.target.value))}
+            aria-label="Timeline zoom"
+            className="rounded-lg border border-zinc-200 bg-white px-2 py-2 font-mono text-xs text-zinc-700 focus:border-blue-600 focus:outline-none"
+          >
+            <option value={1}>1x</option>
+            <option value={1.5}>1.5x</option>
+            <option value={2}>2x</option>
+            <option value={3}>3x</option>
+          </select>
+
           <button
             type="button"
-            onClick={() => onUpdateScenes(distributeScenesEvenly(project.scenes, totalSec))}
+            onClick={() => onUpdateScenes(distributeScenesEvenly(project.scenes, totalSec), true)}
             className="whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
           >
             Even Split
@@ -590,7 +748,10 @@ export function TimelineView({
             <button
               type="button"
               onClick={() =>
-                onUpdateScenes(rescaleScenesToDuration(project.scenes, project.voiceover!.duration))
+                onUpdateScenes(
+                  rescaleScenesToDuration(project.scenes, project.voiceover!.duration),
+                  true
+                )
               }
               className="whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
             >
@@ -605,7 +766,8 @@ export function TimelineView({
       )}
 
       {/* Interactive Waveform + Draggable Scene Boundaries */}
-      <div className="mt-5 overflow-hidden rounded-xl border border-zinc-200 bg-white">
+      <div className="mt-5 overflow-x-auto rounded-xl border border-zinc-200 bg-white">
+        <div style={{ width: `${timelineZoom * 100}%`, minWidth: '100%' }}>
         {/* Time Ruler */}
         <div className="flex items-center justify-between border-b border-zinc-100 bg-zinc-50/70 px-4 py-1.5 font-mono text-[11px] text-zinc-400 tabular-nums">
           <span>00:00</span>
@@ -717,7 +879,94 @@ export function TimelineView({
             />
           </div>
         )}
+        </div>
       </div>
+
+      {/* Selected Scene Editing Bar (Transitions, Camera Zoom, Duplicate, Delete) */}
+      {activeScene && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-white px-4 py-3">
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="text-xs">
+              <span className="font-mono font-medium text-zinc-400 tabular-nums">
+                Scene {activeSceneIdx + 1}
+              </span>
+              <span className="mx-1.5 text-zinc-300">·</span>
+              <span className="font-semibold text-zinc-900">{activeScene.title}</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-xs">
+              <span className="text-zinc-500">Transition</span>
+              <select
+                value={activeScene.transition ?? 'fade'}
+                onChange={(e) =>
+                  patchActiveScene({ transition: e.target.value as SceneTransition })
+                }
+                aria-label="Scene transition"
+                className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-800 focus:border-blue-600 focus:outline-none"
+              >
+                <option value="fade">Fade</option>
+                <option value="slide-left">Slide Left</option>
+                <option value="wipe">Wipe</option>
+                <option value="zoom">Zoom</option>
+                <option value="cut">Hard Cut</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => patchActiveScene({ transition: activeScene.transition ?? 'fade' }, true)}
+                className="text-[11px] font-medium text-blue-700 hover:underline"
+              >
+                All
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-xs">
+              <span className="text-zinc-500">Camera</span>
+              <select
+                value={activeScene.cameraMotion ?? 'none'}
+                onChange={(e) =>
+                  patchActiveScene({ cameraMotion: e.target.value as CameraMotion })
+                }
+                aria-label="Scene camera motion"
+                className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-800 focus:border-blue-600 focus:outline-none"
+              >
+                <option value="none">Still</option>
+                <option value="zoom-in">Slow Zoom In</option>
+                <option value="zoom-out">Slow Zoom Out</option>
+                <option value="pan-right">Pan Right</option>
+              </select>
+              <button
+                type="button"
+                onClick={() =>
+                  patchActiveScene({ cameraMotion: activeScene.cameraMotion ?? 'none' }, true)
+                }
+                className="text-[11px] font-medium text-blue-700 hover:underline"
+              >
+                All
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={duplicateActiveScene}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              Duplicate
+            </button>
+            <button
+              type="button"
+              onClick={deleteActiveScene}
+              disabled={project.scenes.length <= 1}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-35"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Voiceover Noise Removal & Vocal Tuner (shown once voiceover exists) */}
       {project.voiceover && audioUrl && (

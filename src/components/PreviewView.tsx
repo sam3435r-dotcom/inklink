@@ -11,6 +11,8 @@ import {
 import {
   MARKER_COLORS,
   type BoardTheme,
+  type CaptionPosition,
+  type CaptionStyle,
   type DrawSpeed,
   type ProjectSettings,
   type VideoProject,
@@ -386,6 +388,52 @@ export function PreviewView({
                 className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
               />
             </label>
+            {settings.showCaptions && (
+              <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50/70 p-2.5">
+                <div className="grid grid-cols-2 gap-1">
+                  {(
+                    [
+                      { id: 'bar', label: 'Classic Bar' },
+                      { id: 'highlight', label: 'Word Pop' },
+                      { id: 'outline', label: 'YouTube Bold' },
+                      { id: 'minimal', label: 'Minimal' },
+                    ] as Array<{ id: CaptionStyle; label: string }>
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ captionStyle: st.id })}
+                      className={`whitespace-nowrap rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                        (settings.captionStyle ?? 'bar') === st.id
+                          ? 'border-blue-600 bg-white text-blue-800 shadow-sm'
+                          : 'border-transparent text-zinc-600 hover:bg-white/70'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-zinc-500">
+                  <span>Position</span>
+                  <div className="flex gap-1">
+                    {(['top', 'center', 'bottom'] as CaptionPosition[]).map((pos) => (
+                      <button
+                        key={pos}
+                        type="button"
+                        onClick={() => onUpdateSettings({ captionPosition: pos })}
+                        className={`rounded px-2 py-0.5 capitalize ${
+                          (settings.captionPosition ?? 'bottom') === pos
+                            ? 'bg-zinc-900 text-white'
+                            : 'bg-white text-zinc-600 hover:bg-zinc-100'
+                        }`}
+                      >
+                        {pos}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
             <label className="flex cursor-pointer items-center justify-between text-sm text-zinc-700">
               <span>On-screen text cue</span>
               <input

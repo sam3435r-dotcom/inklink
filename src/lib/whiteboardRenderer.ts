@@ -546,6 +546,25 @@ export function renderWhiteboardFrame(
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
 
+    // Subtle CapCut-style camera motion (Ken Burns zoom/pan) inside the whiteboard stage
+    const cam = scene.cameraMotion ?? 'none';
+    if (cam !== 'none') {
+      const ease = rawProgress * rawProgress * (3 - 2 * rawProgress);
+      let camScale = 1;
+      let camShiftX = 0;
+      if (cam === 'zoom-in') {
+        camScale = 1 + ease * 0.095;
+      } else if (cam === 'zoom-out') {
+        camScale = 1.095 - ease * 0.095;
+      } else if (cam === 'pan-right') {
+        camScale = 1.06;
+        camShiftX = -18 + ease * 36;
+      }
+      ctx.translate(400 + camShiftX, 225);
+      ctx.scale(camScale, camScale);
+      ctx.translate(-400, -225);
+    }
+
     // Subtle scene index corner mark
     ctx.fillStyle = palette.mutedInk;
     ctx.globalAlpha = 0.45;
@@ -771,45 +790,141 @@ export function renderWhiteboardFrame(
     }
   }
 
-  // Live captions overlay cleanly seated inside bottom margin across ALL modes (including cutaway!)
+  // Live captions overlay cleanly seated across ALL modes (including cutaway!)
   if (showCaptions && scene.narration) {
     const caption = splitNarrationToCaption(scene.narration, captionProgress);
     if (caption) {
+      const capStyle = settings.captionStyle ?? 'bar';
+      const capPos = settings.captionPosition ?? 'bottom';
       const capScale = Math.min(width / 800, height / 450);
       const capOffX = (width - 800 * capScale) / 2;
       const capOffY = (height - 450 * capScale) / 2;
       ctx.save();
       ctx.translate(capOffX, capOffY);
       ctx.scale(capScale, capScale);
-      ctx.font = '500 18px "DM Sans", sans-serif';
+      ctx.font =
+        capStyle === 'outline' || capStyle === 'highlight'
+          ? '700 21px "DM Sans", sans-serif'
+          : '500 18px "DM Sans", sans-serif';
       const lines = wrapText(ctx, caption, 660).slice(0, 2);
-      const lineH = 24;
+      const lineH = capStyle === 'outline' || capStyle === 'highlight' ? 28 : 24;
       const boxH = lines.length * lineH + 16;
       const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), 120);
       const boxW = Math.min(720, maxLineW + 36);
       const boxX = (800 - boxW) / 2;
-      const boxY = 432 - boxH;
+      const boxY =
+        capPos === 'top' ? 62 : capPos === 'center' ? Math.round((450 - boxH) / 2) : 432 - boxH;
 
-      ctx.fillStyle = palette.captionBg;
-      ctx.beginPath();
-      ctx.roundRect(boxX, boxY, boxW, boxH, 8);
-      ctx.fill();
-
-      ctx.fillStyle = palette.captionText;
       ctx.textAlign = 'center';
-      lines.forEach((line, i) => {
-        ctx.fillText(line, 400, boxY + 25 + i * lineH);
-      });
+
+      if (capStyle === 'bar') {
+        ctx.fillStyle = palette.captionBg;
+        ctx.beginPath();
+        ctx.roundRect(boxX, boxY, boxW, boxH, 8);
+        ctx.fill();
+        ctx.fillStyle = palette.captionText;
+        lines.forEach((line, i) => {
+          ctx.fillText(line, 400, boxY + 25 + i * lineH);
+        });
+      } else if (capStyle === 'minimal') {
+        ctx.fillStyle = boardTheme === 'chalkboard' ? '#F4F4F0' : '#18181B';
+        ctx.globalAlpha = 0.92;
+        lines.forEach((line, i) => {
+          ctx.fillText(line, 400, boxY + 25 + i * lineH);
+        });
+      } else if (capStyle === 'outline') {
+        ctx.lineWidth = 5;
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.fillStyle = '#FFFFFF';
+        lines.forEach((line, i) => {
+          ctx.strokeText(line, 400, boxY + 28 + i * lineH);
+          ctx.fillText(line, 400, boxY + 28 + i * lineH);
+        });
+      } else if (capStyle === 'highlight') {
+        // CapCut-style yellow active-word highlight pill pop
+        const allWords = caption.split(/\s+/).filter(Boolean);
+        const totalChunks = Math.max(1, Math.ceil(scene.narration.trim().split(/\s+/).length / 11));
+        const withinChunk = (captionProgress * totalChunks) % 1;
+        const activeWordIdx = Math.min(allWords.length - 1, Math.floor(withinChunk * allWords.length));
+        let wordCursor = 0;
+
+        lines.forEach((line, i) => {
+          const words = line.split(/\s+/);
+          const totalW = ctx.measureText(line).width;
+          let drawX = 400 - totalW / 2;
+          const drawY = boxY + 28 + i * lineH;
+          ctx.textAlign = 'left';
+
+          words.forEach((word) => {
+            const ww = ctx.measureText(word).width;
+            const spaceW = ctx.measureText(' ').width;
+            const isActive = wordCursor === activeWordIdx;
+            if (isActive) {
+              ctx.fillStyle = '#FACC15';
+              ctx.beginPath();
+              ctx.roundRect(drawX - 5, drawY - 21, ww + 10, 27, 5);
+              ctx.fill();
+              ctx.fillStyle = '#141414';
+              ctx.fillText(word, drawX, drawY);
+            } else {
+              ctx.lineWidth = 4.5;
+              ctx.lineJoin = 'round';
+              ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+              ctx.strokeText(word, drawX, drawY);
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillText(word, drawX, drawY);
+            }
+            drawX += ww + spaceW;
+            wordCursor++;
+          });
+        });
+      }
+
       ctx.restore();
     }
   }
 
-  // Gentle wipe fade at the very end of a scene transitioning to the next
-  if (!isCutaway && sceneIdx < scenes.length - 1 && rawProgress > 0.955) {
-    const fade = (rawProgress - 0.955) / 0.045;
-    ctx.fillStyle = palette.bg;
-    ctx.globalAlpha = fade * 0.85;
-    ctx.fillRect(0, 0, width, height);
-    ctx.globalAlpha = 1;
+  // Per-scene transition at the end of a scene transitioning to the next
+  const trans = scene.transition ?? 'fade';
+  if (!isCutaway && sceneIdx < scenes.length - 1 && trans !== 'cut') {
+    const transWindow = Math.min(0.45, Math.max(0.22, sceneDur * 0.12));
+    const timeLeft = scene.endTime - currentTime;
+    if (timeLeft >= 0 && timeLeft < transWindow) {
+      const p = 1 - timeLeft / transWindow; // 0 -> 1
+      ctx.save();
+      if (trans === 'fade') {
+        ctx.fillStyle = palette.bg;
+        ctx.globalAlpha = p * 0.92;
+        ctx.fillRect(0, 0, width, height);
+      } else if (trans === 'slide-left') {
+        const panelX = width * (1 - p * p);
+        ctx.fillStyle = palette.bg;
+        ctx.fillRect(panelX, 0, width - panelX, height);
+        ctx.fillStyle = accentInk;
+        ctx.fillRect(panelX - 3, 0, 3, height);
+      } else if (trans === 'wipe') {
+        const wipeW = width * p;
+        ctx.fillStyle = palette.bg;
+        ctx.fillRect(0, 0, wipeW, height);
+        ctx.fillStyle = accentInk;
+        ctx.globalAlpha = 0.65;
+        ctx.fillRect(wipeW - 4, 0, 4, height);
+      } else if (trans === 'zoom') {
+        ctx.fillStyle = palette.bg;
+        ctx.globalAlpha = p * 0.95;
+        ctx.beginPath();
+        const radius = Math.hypot(width, height) * 0.55 * (1 - p * 0.15);
+        ctx.rect(0, 0, width, height);
+        ctx.fill();
+        ctx.globalAlpha = (1 - p) * 0.3;
+        ctx.strokeStyle = accentInk;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(width / 2, height / 2, radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 }
