@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Loader2,
   Mic,
+  Pencil,
   Play,
   RotateCcw,
   Square,
@@ -20,6 +21,7 @@ interface GuidedVoiceModalProps {
   scenes: Scene[];
   boardTheme: BoardTheme;
   markerColor: string;
+  onUpdateNarration: (sceneId: string, narration: string) => void;
   onClose: () => void;
   onComplete: (result: {
     blob: Blob;
@@ -39,6 +41,7 @@ export function GuidedVoiceModal({
   scenes,
   boardTheme,
   markerColor,
+  onUpdateNarration,
   onClose,
   onComplete,
 }: GuidedVoiceModalProps) {
@@ -52,6 +55,8 @@ export function GuidedVoiceModal({
   const [autoClean, setAutoClean] = useState(true);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [isAssembling, setIsAssembling] = useState(false);
+  const [isEditingCaption, setIsEditingCaption] = useState(false);
+  const [draftNarration, setDraftNarration] = useState('');
   const [error, setError] = useState('');
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -255,10 +260,31 @@ export function GuidedVoiceModal({
     });
   };
 
-  // Spacebar toggles record/stop when modal is open
+  const commitCaptionEdit = useCallback(() => {
+    if (!activeScene) return;
+    const trimmed = draftNarration.trim();
+    if (trimmed !== (activeScene.narration ?? '').trim()) {
+      onUpdateNarration(activeScene.id, trimmed);
+    }
+    setIsEditingCaption(false);
+  }, [activeScene, draftNarration, onUpdateNarration]);
+
+  // Reset inline caption editor when switching scenes
+  useEffect(() => {
+    setIsEditingCaption(false);
+    setDraftNarration(activeScene?.narration ?? '');
+  }, [activeScene?.id, activeScene?.narration]);
+
+  // Spacebar toggles record/stop when modal is open and not typing in caption editor
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        if (e.key === 'Escape' && isEditingCaption) {
+          e.preventDefault();
+          commitCaptionEdit();
+        }
+        return;
+      }
       if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         if (isRecording) stopRecording();
@@ -269,7 +295,7 @@ export function GuidedVoiceModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isAssembling, isRecording, onClose, startRecording, stopRecording]);
+  }, [commitCaptionEdit, isAssembling, isEditingCaption, isRecording, onClose, startRecording, stopRecording]);
 
   const handleAssemble = async () => {
     if (recordedCount === 0 || isAssembling || isRecording) return;
@@ -277,11 +303,18 @@ export function GuidedVoiceModal({
     setError('');
     setIsAssembling(true);
     try {
+      const latestScenes =
+        isEditingCaption && activeScene
+          ? scenes.map((s) =>
+              s.id === activeScene.id ? { ...s, narration: draftNarration.trim() } : s
+            )
+          : scenes;
+      if (isEditingCaption) commitCaptionEdit();
       const rawMap: Record<string, Blob> = {};
       for (const [id, entry] of Object.entries(takes)) {
         rawMap[id] = entry.rawBlob;
       }
-      const result = await assembleSceneTakes(scenes, rawMap, {
+      const result = await assembleSceneTakes(latestScenes, rawMap, {
         autoTrim,
         autoClean,
         gapSec: 0.28,
@@ -396,11 +429,50 @@ export function GuidedVoiceModal({
             </div>
           </div>
 
-          {/* Teleprompter Caption */}
+          {/* Teleprompter Caption (click Edit caption to refine words live) */}
           <div className="w-full max-w-2xl text-center">
-            <p className="text-xl font-medium leading-relaxed text-zinc-900 sm:text-2xl">
-              {activeScene.narration || activeScene.textCue || activeScene.title}
-            </p>
+            {isEditingCaption ? (
+              <div className="flex flex-col items-center gap-2.5">
+                <textarea
+                  value={draftNarration}
+                  onChange={(e) => setDraftNarration(e.target.value)}
+                  onBlur={commitCaptionEdit}
+                  rows={3}
+                  autoFocus
+                  placeholder="Type the caption you want to read..."
+                  className="w-full resize-none rounded-xl border border-blue-400 bg-white px-4 py-3 text-center text-lg font-medium leading-relaxed text-zinc-900 shadow-xs focus:border-blue-600 focus:outline-none sm:text-xl"
+                />
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={commitCaptionEdit}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Save caption
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-2.5">
+                <p className="text-xl font-medium leading-relaxed text-zinc-900 sm:text-2xl">
+                  {activeScene.narration || activeScene.textCue || activeScene.title}
+                </p>
+                {!isRecording && !isAssembling && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftNarration(activeScene.narration ?? '');
+                      setIsEditingCaption(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900"
+                    title="Edit this caption before or after recording"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Edit caption
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Live Recording Meter */}

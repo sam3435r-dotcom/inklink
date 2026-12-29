@@ -1355,6 +1355,12 @@ export function TimelineView({
           scenes={project.scenes}
           boardTheme={project.settings.boardTheme}
           markerColor={project.settings.markerColor}
+          onUpdateNarration={(sceneId, narration) => {
+            onUpdateScenes(
+              project.scenes.map((s) => (s.id === sceneId ? { ...s, narration } : s)),
+              true
+            );
+          }}
           onClose={() => setGuidedRecorderOpen(false)}
           onComplete={async ({ blob, duration, peaks, updatedScenes }) => {
             const stamp = new Date().toLocaleTimeString([], {
