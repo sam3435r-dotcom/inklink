@@ -222,6 +222,227 @@ function getScenePrimitives(scene: Scene): SampledPrimitive[] {
 
 const imageCache = new Map<string, HTMLImageElement>();
 const tracedImageCache = new Map<string, SampledPrimitive[]>();
+const chalkboardImageCache = new Map<string, HTMLCanvasElement>();
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(0.0001, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Prepares an uploaded image for dark Chalkboard rendering while preserving
+ * TRUE original colors (never hue-inverting brown skin into blue or blue icons
+ * into orange, and never flipping a dark-background image into a white box).
+ * - White/light-background illustrations (verified by inset border + whole-image
+ *   ratio so a 1px white margin can never fool it): removes white background to
+ *   transparency, turns dark neutral ink/text into crisp chalk white, and keeps
+ *   all colored regions in their real vivid colors.
+ * - Dark/black-background illustrations: keeps true colors & white text 100%
+ *   intact while softly knocking out the matching dark neutral background.
+ * - Transparent PNGs & full-frame photos: drawn directly in true original colors.
+ */
+function getChalkboardPreparedImage(
+  dataUrl: string,
+  img: HTMLImageElement
+): HTMLCanvasElement | HTMLImageElement {
+  const cached = chalkboardImageCache.get(dataUrl);
+  if (cached) return cached;
+
+  const natW = Math.max(1, img.naturalWidth || img.width);
+  const natH = Math.max(1, img.naturalHeight || img.height);
+  const maxDim = 1280;
+  const scale = Math.min(1, maxDim / Math.max(natW, natH));
+  const w = Math.max(1, Math.round(natW * scale));
+  const h = Math.max(1, Math.round(natH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return img;
+
+  ctx.drawImage(img, 0, 0, w, h);
+  let imgData: ImageData;
+  try {
+    imgData = ctx.getImageData(0, 0, w, h);
+  } catch {
+    return img;
+  }
+
+  const d = imgData.data;
+
+  // Sample INSET border rings (3%, 6%, 10% inside edges) so 1-2px screenshot borders never mislead detection
+  let borderOpaque = 0;
+  let borderLightNeutral = 0;
+  let borderDarkNeutral = 0;
+  let darkLumSum = 0;
+  let lightLumSum = 0;
+
+  const sampleBorderPx = (x: number, y: number) => {
+    const cx = Math.max(0, Math.min(w - 1, Math.round(x)));
+    const cy = Math.max(0, Math.min(h - 1, Math.round(y)));
+    const i = (cy * w + cx) * 4;
+    if (d[i + 3] < 40) return;
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    borderOpaque++;
+    if (lum > 205 && chroma < 32) {
+      borderLightNeutral++;
+      lightLumSum += lum;
+    } else if (lum < 110 && chroma < 30) {
+      borderDarkNeutral++;
+      darkLumSum += lum;
+    }
+  };
+
+  for (const inset of [0.03, 0.06, 0.1]) {
+    const yTop = h * inset;
+    const yBot = h * (1 - inset);
+    const xLeft = w * inset;
+    const xRight = w * (1 - inset);
+    const count = 36;
+    for (let k = 0; k < count; k++) {
+      const f = inset + (1 - 2 * inset) * (k / (count - 1));
+      sampleBorderPx(w * f, yTop);
+      sampleBorderPx(w * f, yBot);
+      sampleBorderPx(xLeft, h * f);
+      sampleBorderPx(xRight, h * f);
+    }
+  }
+
+  // Also sample a sparse interior grid to verify overall image brightness balance
+  let totalGrid = 0;
+  let opaqueGrid = 0;
+  let gridLightNeutral = 0;
+  let gridDarkNeutral = 0;
+  const gStepX = Math.max(1, Math.floor(w / 40));
+  const gStepY = Math.max(1, Math.floor(h / 24));
+  for (let y = 0; y < h; y += gStepY) {
+    for (let x = 0; x < w; x += gStepX) {
+      const i = (y * w + x) * 4;
+      totalGrid++;
+      if (d[i + 3] < 40) continue;
+      opaqueGrid++;
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      if (lum > 205 && chroma < 32) gridLightNeutral++;
+      else if (lum < 110 && chroma < 30) gridDarkNeutral++;
+    }
+  }
+
+  const transparentRatio = totalGrid > 0 ? (totalGrid - opaqueGrid) / totalGrid : 0;
+  const borderLightRatio = borderOpaque > 0 ? borderLightNeutral / borderOpaque : 0;
+  const borderDarkRatio = borderOpaque > 0 ? borderDarkNeutral / borderOpaque : 0;
+  const gridLightRatio = opaqueGrid > 0 ? gridLightNeutral / opaqueGrid : 0;
+  const gridDarkRatio = opaqueGrid > 0 ? gridDarkNeutral / opaqueGrid : 0;
+
+  // Transparent PNGs already have their background cut out — keep exact original colors
+  if (transparentRatio >= 0.18) {
+    if (chalkboardImageCache.size > 16) chalkboardImageCache.clear();
+    chalkboardImageCache.set(dataUrl, canvas);
+    return canvas;
+  }
+
+  const isLightBgGraphic =
+    borderOpaque >= 24 &&
+    ((borderLightRatio >= 0.72 && gridLightRatio >= 0.15) ||
+      (borderLightRatio >= 0.45 &&
+        gridLightRatio >= 0.25 &&
+        gridLightNeutral > gridDarkNeutral));
+
+  const isDarkBgGraphic =
+    !isLightBgGraphic &&
+    borderOpaque >= 24 &&
+    ((borderDarkRatio >= 0.72 && gridDarkRatio >= 0.15) ||
+      (borderDarkRatio >= 0.45 &&
+        gridDarkRatio >= 0.2 &&
+        gridDarkNeutral >= gridLightNeutral));
+
+  if (isDarkBgGraphic) {
+    // Dark/charcoal-background graphic: keep TRUE colors & crisp white text untouched,
+    // cleanly remove the matching dark neutral background.
+    const bgLum = borderDarkNeutral > 0 ? darkLumSum / borderDarkNeutral : 12;
+    for (let i = 0; i < d.length; i += 4) {
+      const srcA = d[i + 3] / 255;
+      if (srcA <= 0.01) continue;
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      if (chroma < 26 && lum <= bgLum + 38) {
+        const keep = smoothstep(bgLum + 8, bgLum + 38, lum);
+        const colKeep = smoothstep(14, 26, chroma);
+        d[i + 3] = Math.round(Math.max(keep, colKeep) * srcA * 255);
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    if (chalkboardImageCache.size > 16) chalkboardImageCache.clear();
+    chalkboardImageCache.set(dataUrl, canvas);
+    return canvas;
+  }
+
+  if (!isLightBgGraphic) {
+    // Full-frame photo: keep true original colors without inverting
+    if (chalkboardImageCache.size > 16) chalkboardImageCache.clear();
+    chalkboardImageCache.set(dataUrl, canvas);
+    return canvas;
+  }
+
+  // Light/white/cream-background illustration: cleanly remove light background,
+  // convert dark ink/text to razor-clean crisp white (#F4F4F0), keep true vivid colors.
+  const bgLum = borderLightNeutral > 0 ? lightLumSum / borderLightNeutral : 248;
+  const fadeStart = Math.min(228, bgLum - 12);
+  const fadeEnd = Math.min(138, bgLum - 102);
+
+  for (let i = 0; i < d.length; i += 4) {
+    const srcA = d[i + 3] / 255;
+    if (srcA <= 0.01) continue;
+
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+
+    // Smooth weight separating neutral ink/bg from real colors (skin, birds, fire, bell, purple, etc.)
+    const colorWeight = smoothstep(22, 48, chroma);
+
+    // Razor-clean white chalk ink for neutral dark lines/text; light background -> 100% transparent
+    const inkAlpha = smoothstep(fadeStart, fadeEnd, lum);
+
+    // Keep true color hue; slightly lift very dark colors and boost vibrance so colors pop on chalkboard
+    const satBoost = 1.15;
+    const darkLift = lum < 130 ? 1 + (1 - lum / 130) * 0.2 : 1.0;
+    const cr = Math.max(0, Math.min(255, (lum + (r - lum) * satBoost) * darkLift));
+    const cg = Math.max(0, Math.min(255, (lum + (g - lum) * satBoost) * darkLift));
+    const cb = Math.max(0, Math.min(255, (lum + (b - lum) * satBoost) * darkLift));
+
+    // Blend neutral crisp chalk white (#F4F4F0) with preserved true RGB color
+    const outR = 244 * (1 - colorWeight) + cr * colorWeight;
+    const outG = 244 * (1 - colorWeight) + cg * colorWeight;
+    const outB = 240 * (1 - colorWeight) + cb * colorWeight;
+
+    const colorAlpha = colorWeight > 0.01 ? Math.max(inkAlpha, colorWeight) : inkAlpha;
+    const outA = Math.min(1, colorAlpha) * srcA;
+
+    d[i] = Math.round(outR);
+    d[i + 1] = Math.round(outG);
+    d[i + 2] = Math.round(outB);
+    d[i + 3] = Math.round(outA * 255);
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  if (chalkboardImageCache.size > 16) chalkboardImageCache.clear();
+  chalkboardImageCache.set(dataUrl, canvas);
+  return canvas;
+}
 
 function getLoadedImage(dataUrl: string): HTMLImageElement | null {
   const existing = imageCache.get(dataUrl);
@@ -290,19 +511,10 @@ function drawBoardBackground(
       height * 0.5,
       width * 0.7
     );
-    grad.addColorStop(0, 'rgba(255, 255, 255, 0.055)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0.28)');
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.045)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0.26)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.03)';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 6; i++) {
-      ctx.beginPath();
-      ctx.moveTo(width * (0.08 + i * 0.15), height * 0.1);
-      ctx.lineTo(width * (0.14 + i * 0.14), height * 0.85);
-      ctx.stroke();
-    }
   }
 }
 
@@ -644,11 +856,19 @@ export function renderWhiteboardFrame(
     primitives = getTracedImagePrimitives(scene.customImageDataUrl, uploadedImg, desiredDetail);
   }
 
-  // If user enabled "Blend Photo", wait until 100% of outlines finish (+ brief beat) before fading photo in
-  const strokeEndFrac = scene.customImageBlend && uploadedImg ? 0.8 : 1;
+  // If user enabled "Blend Photo", wait until 100% of outlines finish (+ brief beat),
+  // then cross-fade strokes cleanly OUT as the crisp image fades IN (zero double-lines).
+  const hasBlendReveal = Boolean(scene.customImageBlend && uploadedImg);
+  const strokeEndFrac = hasBlendReveal ? 0.8 : 1;
   const strokeProgress = Math.max(0, Math.min(1, drawProgress / strokeEndFrac));
+  const blendT =
+    hasBlendReveal && drawProgress > 0.82
+      ? Math.min(1, (drawProgress - 0.82) / 0.16)
+      : 0;
+  const blendEase = blendT * blendT * (3 - 2 * blendT);
+  const strokeLayerAlpha = hasBlendReveal ? 1 - blendEase : 1;
 
-  if (primitives.length > 0) {
+  if (primitives.length > 0 && strokeLayerAlpha > 0.01) {
     // Progressive vector doodle / traced-photo stroke animation
     const totalLength = primitives.reduce((sum, p) => sum + p.length, 0);
     let remaining = totalLength * strokeProgress;
@@ -666,7 +886,7 @@ export function renderWhiteboardFrame(
 
       if (el.type === 'text') {
         ctx.save();
-        ctx.globalAlpha = Math.min(1, fraction * 1.4);
+        ctx.globalAlpha = Math.min(1, fraction * 1.4) * strokeLayerAlpha;
         ctx.fillStyle = strokeCol;
         ctx.font = `700 ${el.size ?? 22}px "Patrick Hand", "DM Sans", sans-serif`;
         ctx.textAlign = el.anchor === 'start' ? 'left' : el.anchor === 'end' ? 'right' : 'center';
@@ -687,7 +907,7 @@ export function renderWhiteboardFrame(
 
       // Draw fill smoothly once stroke almost closes
       if (hasFill && fraction > 0.72) {
-        const fillAlpha = (fraction - 0.72) / 0.28;
+        const fillAlpha = ((fraction - 0.72) / 0.28) * strokeLayerAlpha;
         ctx.save();
         ctx.globalAlpha = fillAlpha;
         ctx.fillStyle =
@@ -708,8 +928,9 @@ export function renderWhiteboardFrame(
         ctx.restore();
       }
 
-      // Stroke progressive path segment
+      // Stroke progressive path segment — razor-clean on both white board and chalkboard
       ctx.save();
+      ctx.globalAlpha = strokeLayerAlpha;
       ctx.strokeStyle = strokeCol;
       ctx.lineWidth = sw;
       if ((el.type === 'line' || el.type === 'path') && el.dashed) {
@@ -741,13 +962,6 @@ export function renderWhiteboardFrame(
         }
       }
       ctx.stroke();
-
-      // Subtle chalkboard dust halo
-      if (boardTheme === 'chalkboard') {
-        ctx.globalAlpha = 0.2;
-        ctx.lineWidth = sw + 2.5;
-        ctx.stroke();
-      }
       ctx.restore();
 
       if (fraction < 1 && showPenCursor) {
@@ -757,9 +971,7 @@ export function renderWhiteboardFrame(
   }
 
   // Optional full-clarity photo reveal strictly AFTER 100% of traced outlines finish drawing
-  if (scene.customImageBlend && uploadedImg && drawProgress > 0.82) {
-    const t = Math.min(1, (drawProgress - 0.82) / 0.16);
-    const fadeAlpha = t * t * (3 - 2 * t) * 0.98;
+  if (hasBlendReveal && uploadedImg && blendEase > 0.005) {
     const imgAspect = uploadedImg.naturalWidth / Math.max(1, uploadedImg.naturalHeight);
     let dw = TRACE_BOX.width;
     let dh = dw / imgAspect;
@@ -773,14 +985,13 @@ export function renderWhiteboardFrame(
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.globalAlpha = fadeAlpha;
-    if (boardTheme === 'chalkboard') {
-      ctx.filter = 'invert(1) contrast(1.08)';
-      ctx.globalCompositeOperation = 'screen';
-    } else {
-      ctx.globalCompositeOperation = 'source-over';
-    }
-    ctx.drawImage(uploadedImg, dx, dy, dw, dh);
+    ctx.globalAlpha = blendEase;
+    ctx.globalCompositeOperation = 'source-over';
+    const imageToDraw =
+      boardTheme === 'chalkboard' && scene.customImageDataUrl
+        ? getChalkboardPreparedImage(scene.customImageDataUrl, uploadedImg)
+        : uploadedImg;
+    ctx.drawImage(imageToDraw, dx, dy, dw, dh);
     ctx.restore();
   }
 
