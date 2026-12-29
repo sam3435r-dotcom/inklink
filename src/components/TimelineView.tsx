@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Scissors,
   SkipForward,
+  Sparkles,
   Square,
   Trash2,
   Undo2,
@@ -41,6 +42,7 @@ import {
   getActiveSceneIndex,
   getTotalDuration,
   rescaleScenesToDuration,
+  syncScenesToVoiceover,
 } from '../lib/audio';
 import { type SpeechVoiceOption } from '../lib/speech';
 import { DoodleSvg } from './DoodleSvg';
@@ -767,18 +769,39 @@ export function TimelineView({
             Even Split
           </button>
           {project.voiceover && (
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateScenes(
-                  rescaleScenesToDuration(project.scenes, project.voiceover!.duration),
-                  true
-                )
-              }
-              className="whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
-            >
-              Fit to Audio
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const synced = syncScenesToVoiceover(
+                    project.scenes,
+                    project.voiceover!.duration,
+                    project.voiceover!.peaks
+                  );
+                  onUpdateScenes(synced, true);
+                  setSyncFlash('All scenes snapped to your voiceover pauses');
+                  setTimeout(() => setSyncFlash(''), 2200);
+                }}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800 transition-colors hover:bg-blue-100"
+                title="Automatically match every scene's start and end seconds to your voiceover pauses and caption lengths"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Auto-Sync to Voice
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateScenes(
+                    rescaleScenesToDuration(project.scenes, project.voiceover!.duration),
+                    true
+                  )
+                }
+                className="whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
+                title="Stretch your current scene proportions to match the voiceover length"
+              >
+                Fit to Audio
+              </button>
+            </>
           )}
         </div>
       </div>

@@ -122,6 +122,123 @@ export function distributeScenesEvenly(scenes: Scene[], targetDuration: number):
   }));
 }
 
+/**
+ * Estimates spoken weight for a scene based on narration word lengths, numbers,
+ * and natural punctuation pauses so proportional cuts match real speech cadence.
+ */
+function estimateSpeechWeight(scene: Scene): number {
+  const text = (scene.narration || scene.textCue || scene.title || '').trim();
+  if (!text) return 2;
+  const words = text.split(/\s+/).filter(Boolean);
+  let weight = 0;
+  for (const raw of words) {
+    const clean = raw.replace(/[^a-zA-Z0-9]/g, '');
+    if (!clean) continue;
+    if (/\d/.test(clean)) {
+      weight += 2.1; // Numbers like "12,500+" or "2026" take longer to speak
+    } else {
+      weight += Math.max(0.75, Math.min(2.1, clean.length / 4.8));
+    }
+    if (/[.!?;:]/.test(raw)) weight += 0.85;
+    else if (/[,—–]/.test(raw)) weight += 0.45;
+  }
+  return Math.max(2, weight);
+}
+
+/**
+ * Smartly aligns every scene's startTime / endTime to the exact seconds of a
+ * voiceover by combining narration word-length weights with real quiet pause
+ * valleys detected in the audio waveform peaks.
+ */
+export function syncScenesToVoiceover(
+  scenes: Scene[],
+  voiceoverDuration: number,
+  peaks?: number[]
+): Scene[] {
+  if (scenes.length === 0 || !Number.isFinite(voiceoverDuration) || voiceoverDuration <= 0) {
+    return scenes;
+  }
+  const totalDur = Math.round(voiceoverDuration * 100) / 100;
+  if (scenes.length === 1) {
+    return [{ ...scenes[0], startTime: 0, endTime: totalDur }];
+  }
+
+  const weights = scenes.map(estimateSpeechWeight);
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  const minSceneDur = Math.min(1.0, totalDur / (scenes.length * 1.4));
+
+  // Detect active spoken span so leading/trailing silence doesn't shift cuts early/late
+  let speechStart = 0;
+  let speechEnd = totalDur;
+  const hasPeaks = Boolean(peaks && peaks.length >= 16);
+  if (hasPeaks && peaks) {
+    const n = peaks.length;
+    const firstActive = peaks.findIndex((p) => p >= 0.09);
+    let lastActive = -1;
+    for (let i = n - 1; i >= 0; i--) {
+      if (peaks[i] >= 0.09) {
+        lastActive = i;
+        break;
+      }
+    }
+    if (firstActive >= 0 && lastActive > firstActive + 4) {
+      speechStart = Math.max(0, (firstActive / n) * totalDur);
+      speechEnd = Math.min(totalDur, ((lastActive + 1) / n) * totalDur);
+    }
+  }
+  const activeSpan = Math.max(totalDur * 0.5, speechEnd - speechStart);
+  const avgSceneDur = activeSpan / scenes.length;
+  const searchWindowSec = Math.min(2.4, Math.max(1.0, avgSceneDur * 0.36));
+
+  // Choose optimal cut timestamps snapping near expected word boundaries to quiet pauses
+  const cuts: number[] = [0];
+  let cumWeight = 0;
+
+  for (let i = 0; i < scenes.length - 1; i++) {
+    cumWeight += weights[i];
+    const remainingScenes = scenes.length - 1 - i;
+    const minCut = cuts[i] + minSceneDur;
+    const maxCut = totalDur - remainingScenes * minSceneDur;
+    const rawExpected = speechStart + (cumWeight / totalWeight) * activeSpan;
+    const expected = Math.max(minCut, Math.min(maxCut, rawExpected));
+
+    let chosen = expected;
+    if (hasPeaks && peaks && maxCut > minCut + 0.05) {
+      const n = peaks.length;
+      const winStart = Math.max(minCut, expected - searchWindowSec);
+      const winEnd = Math.min(maxCut, expected + searchWindowSec);
+      const iStart = Math.max(1, Math.floor((winStart / totalDur) * n));
+      const iEnd = Math.min(n - 2, Math.ceil((winEnd / totalDur) * n));
+
+      let bestScore = Infinity;
+      let bestSec = expected;
+      for (let idx = iStart; idx <= iEnd; idx++) {
+        // Smoothed local energy so we find genuine pauses instead of 1-frame dips
+        const localEnergy =
+          (peaks[idx - 1] * 0.25 + peaks[idx] * 0.5 + peaks[idx + 1] * 0.25);
+        const sec = (idx / n) * totalDur;
+        const distNorm = Math.abs(sec - expected) / Math.max(0.5, searchWindowSec);
+        // Strong preference for quiet valleys while staying close to the caption boundary
+        const score = localEnergy + distNorm * 0.16;
+        if (score < bestScore) {
+          bestScore = score;
+          bestSec = sec;
+        }
+      }
+      chosen = Math.max(minCut, Math.min(maxCut, bestSec));
+    }
+
+    cuts.push(Math.round(chosen * 100) / 100);
+  }
+  cuts.push(totalDur);
+
+  return scenes.map((scene, idx) => ({
+    ...scene,
+    startTime: cuts[idx],
+    endTime: Math.max(cuts[idx] + 0.2, cuts[idx + 1]),
+  }));
+}
+
 export function splitNarrationToCaption(text: string, progress: number): string {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return '';

@@ -16,6 +16,7 @@ import {
   getClipSourceTime,
   getMusicGainAtTime,
   getTotalDuration,
+  syncScenesToVoiceover,
 } from './lib/audio';
 import {
   isSpeechSupported,
@@ -651,9 +652,11 @@ export default function App() {
       setAudioUrl(nextUrl);
       setCurrentTime(0);
       setIsPlaying(false);
+      const syncedScenes =
+        nextScenes ?? syncScenesToVoiceover(activeProject.scenes, duration, peaks);
       updateActiveProject({
         ...activeProject,
-        scenes: nextScenes ?? activeProject.scenes,
+        scenes: syncedScenes,
         voiceover: {
           fileName,
           mimeType: blob.type || 'audio/mpeg',
@@ -672,7 +675,7 @@ export default function App() {
       showToast(
         nextScenes
           ? 'Caption recordings merged & synced to your voice'
-          : 'Voiceover attached · Draw pacing synced to your voice'
+          : 'Voiceover attached · Every scene synced to your voice seconds'
       );
     },
     [activeProject, audioUrl, updateActiveProject]
