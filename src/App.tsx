@@ -35,6 +35,7 @@ import {
   loadCustomTemplates,
   loadMusicBlob,
   loadProjects,
+  loadProjectsFromIdb,
   loadRawVoiceoverBlob,
   loadTemplateVoiceoverBlob,
   loadVideoClipBlob,
@@ -44,6 +45,7 @@ import {
   saveCustomTemplates,
   saveMusicBlob,
   saveProjects,
+  saveProjectsToIdb,
   saveRawVoiceoverBlob,
   saveTemplateVoiceoverBlob,
   saveVideoClipBlob,
@@ -68,11 +70,13 @@ const NAV_ITEMS: Array<{ id: StudioView; label: string }> = [
 
 export default function App() {
   const [projects, setProjects] = useState<VideoProject[]>(() => loadProjects());
+  const [projectsHydrated, setProjectsHydrated] = useState(false);
+  const editedBeforeHydrateRef = useRef(false);
   const [customTemplates, setCustomTemplates] = useState<CustomTemplate[]>(() =>
     loadCustomTemplates()
   );
   const [activeProjectId, setActiveProjectId] = useState<string>(() =>
-    loadActiveProjectId(loadProjects())
+    loadActiveProjectId(projects)
   );
   const [view, setView] = useState<StudioView>('storyboard');
   const [newModalOpen, setNewModalOpen] = useState(false);
@@ -126,10 +130,45 @@ export default function App() {
     [activeProject]
   );
 
-  // Persist projects to localStorage
+  // Hydrate full projects (including all uploaded images & traced sketches) from IndexedDB on mount
+  const initialProjectsRef = useRef(projects);
   useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const idbProjects = await loadProjectsFromIdb();
+      if (cancelled) return;
+      if (idbProjects && idbProjects.length > 0 && !editedBeforeHydrateRef.current) {
+        setProjects(idbProjects);
+        setActiveProjectId((prev) =>
+          idbProjects.some((p) => p.id === prev) ? prev : loadActiveProjectId(idbProjects)
+        );
+      } else {
+        // Seed IndexedDB from existing localStorage projects on first upgrade
+        await saveProjectsToIdb(projects);
+      }
+      setProjectsHydrated(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persist full projects to IndexedDB (no 5MB limit!) + slim fallback mirror in localStorage
+  useEffect(() => {
+    if (!projectsHydrated) {
+      if (projects !== initialProjectsRef.current) {
+        editedBeforeHydrateRef.current = true;
+      }
+      return;
+    }
     saveProjects(projects);
-  }, [projects]);
+    void saveProjectsToIdb(projects).then((ok) => {
+      if (!ok) {
+        setToastMsg('Warning: browser storage is full — some uploads may not save.');
+      }
+    });
+  }, [projects, projectsHydrated]);
 
   useEffect(() => {
     saveCustomTemplates(customTemplates);

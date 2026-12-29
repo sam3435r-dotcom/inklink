@@ -7,6 +7,59 @@ const ACTIVE_KEY = 'inkline_studio_active_project_v1';
 const IDB_NAME = 'inkline_studio_audio_v1';
 const IDB_STORE = 'voiceovers';
 
+const PROJECTS_IDB_NAME = 'inkline_studio_projects_db_v1';
+const PROJECTS_IDB_STORE = 'state';
+const PROJECTS_IDB_KEY = 'projects';
+
+function openProjectsDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(PROJECTS_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(PROJECTS_IDB_STORE)) {
+        db.createObjectStore(PROJECTS_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function loadProjectsFromIdb(): Promise<VideoProject[] | null> {
+  try {
+    const db = await openProjectsDb();
+    const data = await new Promise<unknown>((resolve, reject) => {
+      const tx = db.transaction(PROJECTS_IDB_STORE, 'readonly');
+      const req = tx.objectStore(PROJECTS_IDB_STORE).get(PROJECTS_IDB_KEY);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (Array.isArray(data) && data.length > 0) {
+      return data as VideoProject[];
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveProjectsToIdb(projects: VideoProject[]): Promise<boolean> {
+  try {
+    const db = await openProjectsDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROJECTS_IDB_STORE, 'readwrite');
+      tx.objectStore(PROJECTS_IDB_STORE).put(projects, PROJECTS_IDB_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function loadProjects(): VideoProject[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -30,7 +83,28 @@ export function saveProjects(projects: VideoProject[]): boolean {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
     return true;
   } catch {
-    return false;
+    // Full data (with all uploaded images & traced strokes) lives in IndexedDB;
+    // keep a lightweight metadata mirror in localStorage so initial boot stays instant.
+    try {
+      const slim = projects.map((p) => ({
+        ...p,
+        scenes: p.scenes.map((s) => ({
+          ...s,
+          customImageDataUrl:
+            s.customImageDataUrl && s.customImageDataUrl.length < 40000
+              ? s.customImageDataUrl
+              : undefined,
+          doodle:
+            s.doodle && s.doodle.elements.length > 120
+              ? { viewBox: s.doodle.viewBox, elements: [] }
+              : s.doodle,
+        })),
+      }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+      return false;
+    } catch {
+      return false;
+    }
   }
 }
 
