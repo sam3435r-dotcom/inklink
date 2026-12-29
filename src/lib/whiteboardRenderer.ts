@@ -4,11 +4,12 @@ import {
   type DrawSpeed,
   type ProjectSettings,
   type Scene,
+  type SceneDoodle,
   type VideoClipMeta,
   type VoiceoverMeta,
 } from '../types';
 import { getActiveSceneIndex, splitNarrationToCaption } from './audio';
-import { traceImageElementToDoodle } from './imageToSketch';
+import { TRACE_BOX, traceImageElementToDoodle, type TraceDetail } from './imageToSketch';
 
 export const BOARD_PALETTES: Record<
   BoardTheme,
@@ -108,7 +109,7 @@ function ensureHiddenSvg(): SVGSVGElement {
   return hiddenSvg;
 }
 
-const geometryCache = new Map<string, SampledPrimitive[]>();
+const geometryCache = new WeakMap<SceneDoodle, SampledPrimitive[]>();
 
 function samplePolylinePoints(pointsStr: string): Array<{ x: number; y: number }> {
   const nums = pointsStr
@@ -196,7 +197,7 @@ function sampleElement(el: DoodleElement): SampledPrimitive {
     pathEl.setAttribute('d', el.d);
     svg.appendChild(pathEl);
     const totalLen = pathEl.getTotalLength();
-    const steps = Math.min(96, Math.max(12, Math.ceil(totalLen / 10)));
+    const steps = Math.min(120, Math.max(12, Math.ceil(totalLen / 4.5)));
     const pts: Array<{ x: number; y: number }> = [];
     for (let i = 0; i <= steps; i++) {
       const p = pathEl.getPointAtLength((i / steps) * totalLen);
@@ -210,13 +211,12 @@ function sampleElement(el: DoodleElement): SampledPrimitive {
 }
 
 function getScenePrimitives(scene: Scene): SampledPrimitive[] {
-  const els = scene.doodle?.elements ?? [];
-  const key = `${scene.id}:${els.length}:${JSON.stringify(els)}`;
-  const cached = geometryCache.get(key);
+  const doodle = scene.doodle;
+  if (!doodle || doodle.elements.length === 0) return [];
+  const cached = geometryCache.get(doodle);
   if (cached) return cached;
-  const sampled = els.map(sampleElement);
-  if (geometryCache.size > 60) geometryCache.clear();
-  geometryCache.set(key, sampled);
+  const sampled = doodle.elements.map(sampleElement);
+  geometryCache.set(doodle, sampled);
   return sampled;
 }
 
@@ -232,13 +232,18 @@ function getLoadedImage(dataUrl: string): HTMLImageElement | null {
   return null;
 }
 
-function getTracedImagePrimitives(dataUrl: string, img: HTMLImageElement): SampledPrimitive[] {
-  const cached = tracedImageCache.get(dataUrl);
+function getTracedImagePrimitives(
+  dataUrl: string,
+  img: HTMLImageElement,
+  detail: TraceDetail = 'detailed'
+): SampledPrimitive[] {
+  const key = `${dataUrl}:${detail}`;
+  const cached = tracedImageCache.get(key);
   if (cached) return cached;
-  const traced = traceImageElementToDoodle(img, 'balanced');
+  const traced = traceImageElementToDoodle(img, detail);
   const sampled = traced.elements.map(sampleElement);
   if (tracedImageCache.size > 24) tracedImageCache.clear();
-  tracedImageCache.set(dataUrl, sampled);
+  tracedImageCache.set(key, sampled);
   return sampled;
 }
 
@@ -616,15 +621,16 @@ export function renderWhiteboardFrame(
   const uploadedImg = scene.customImageDataUrl ? getLoadedImage(scene.customImageDataUrl) : null;
   const isAlreadyTracedUpload = Boolean(scene.customImageDataUrl && scene.customImageTraceDetail);
 
+  const desiredDetail: TraceDetail = scene.customImageTraceDetail ?? 'detailed';
   let primitives: SampledPrimitive[] = [];
   if (scene.customImageDataUrl && !isAlreadyTracedUpload) {
     if (uploadedImg) {
-      primitives = getTracedImagePrimitives(scene.customImageDataUrl, uploadedImg);
+      primitives = getTracedImagePrimitives(scene.customImageDataUrl, uploadedImg, desiredDetail);
     }
   } else if (hasSavedDoodle) {
     primitives = getScenePrimitives(scene);
   } else if (scene.customImageDataUrl && uploadedImg) {
-    primitives = getTracedImagePrimitives(scene.customImageDataUrl, uploadedImg);
+    primitives = getTracedImagePrimitives(scene.customImageDataUrl, uploadedImg, desiredDetail);
   }
 
   // If user enabled "Blend Photo", gently fade in original photo shading AFTER outlines finish drawing
@@ -739,30 +745,29 @@ export function renderWhiteboardFrame(
     }
   }
 
-  // Optional photo color/shading fade-in after traced outlines finish drawing
+  // Optional full-clarity photo reveal after traced outlines finish drawing
   if (scene.customImageBlend && uploadedImg && drawProgress > 0.72) {
-    const fadeAlpha = Math.min(0.88, ((drawProgress - 0.72) / 0.28) * 0.88);
-    const boxX = 110;
-    const boxY = 66;
-    const boxW = 580;
-    const boxH = 290;
+    const t = Math.min(1, (drawProgress - 0.72) / 0.28);
+    const fadeAlpha = t * t * (3 - 2 * t) * 0.98;
     const imgAspect = uploadedImg.naturalWidth / Math.max(1, uploadedImg.naturalHeight);
-    let dw = boxW;
+    let dw = TRACE_BOX.width;
     let dh = dw / imgAspect;
-    if (dh > boxH) {
-      dh = boxH;
+    if (dh > TRACE_BOX.height) {
+      dh = TRACE_BOX.height;
       dw = dh * imgAspect;
     }
-    const dx = boxX + (boxW - dw) / 2;
-    const dy = boxY + (boxH - dh) / 2;
+    const dx = TRACE_BOX.x + (TRACE_BOX.width - dw) / 2;
+    const dy = TRACE_BOX.y + (TRACE_BOX.height - dh) / 2;
 
     ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.globalAlpha = fadeAlpha;
     if (boardTheme === 'chalkboard') {
-      ctx.filter = 'invert(1) contrast(1.1)';
+      ctx.filter = 'invert(1) contrast(1.08)';
       ctx.globalCompositeOperation = 'screen';
     } else {
-      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalCompositeOperation = 'source-over';
     }
     ctx.drawImage(uploadedImg, dx, dy, dw, dh);
     ctx.restore();

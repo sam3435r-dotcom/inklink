@@ -3,10 +3,13 @@ import {
   ArrowDown,
   ArrowUp,
   BookmarkPlus,
+  ChevronDown,
+  ChevronRight,
   GripVertical,
   ImagePlus,
   LayoutGrid,
   Loader2,
+  Lock,
   Pencil,
   Play,
   Plus,
@@ -52,6 +55,7 @@ export function StoryboardView({
   const [librarySceneId, setLibrarySceneId] = useState<string | null>(null);
   const [drawSceneId, setDrawSceneId] = useState<string | null>(null);
   const [autoDraw, setAutoDraw] = useState(true);
+  const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({});
   const uploadTargetRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoDrawTimersRef = useRef<Record<string, number>>({});
@@ -164,7 +168,8 @@ export function StoryboardView({
 
   const handleSketchDescriptionChange = (scene: Scene, value: string) => {
     updateScene(scene.id, { sketchDescription: value });
-    if (!autoDraw) return;
+    // Protect uploaded photos from accidental Auto-draw overwrites
+    if (!autoDraw || scene.customImageDataUrl) return;
     if (autoDrawTimersRef.current[scene.id]) {
       window.clearTimeout(autoDrawTimersRef.current[scene.id]);
     }
@@ -259,20 +264,25 @@ export function StoryboardView({
       setErrorMsg('');
       setGeneratingIds((prev) => ({ ...prev, [targetId]: true }));
       try {
-        const traced = await traceImageDataUrlToDoodle(dataUrl, 'balanced');
+        const traced = await traceImageDataUrlToDoodle(dataUrl, 'detailed');
         updateScene(targetId, {
           customImageDataUrl: dataUrl,
-          customImageTraceDetail: 'balanced',
+          customImageTraceDetail: 'detailed',
           customImageBlend: false,
           ...(traced.elements.length > 0 ? { doodle: traced } : {}),
         });
       } catch {
         updateScene(targetId, {
           customImageDataUrl: dataUrl,
-          customImageTraceDetail: 'balanced',
+          customImageTraceDetail: 'detailed',
           customImageBlend: false,
         });
       } finally {
+        setExpandedDescIds((prev) => {
+          const copy = { ...prev };
+          delete copy[targetId];
+          return copy;
+        });
         setGeneratingIds((prev) => {
           const copy = { ...prev };
           delete copy[targetId];
@@ -537,7 +547,7 @@ export function StoryboardView({
                       <div className="flex items-center gap-1">
                         <span className="mr-1 font-medium text-zinc-500">Trace:</span>
                         {(['light', 'balanced', 'detailed'] as TraceDetail[]).map((level) => {
-                          const active = (scene.customImageTraceDetail ?? 'balanced') === level;
+                          const active = (scene.customImageTraceDetail ?? 'detailed') === level;
                           return (
                             <button
                               key={level}
@@ -606,42 +616,97 @@ export function StoryboardView({
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div className="sm:col-span-2">
-                      <div className="mb-1 flex items-center justify-between gap-2">
-                        <label
-                          htmlFor={`sketch-${scene.id}`}
-                          className="text-xs font-medium text-zinc-500"
-                        >
-                          Sketch description
-                        </label>
-                        <div className="flex items-center gap-3">
-                          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-500">
-                            <input
-                              type="checkbox"
-                              checked={autoDraw}
-                              onChange={(e) => setAutoDraw(e.target.checked)}
-                              className="h-3 w-3 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
-                            />
-                            Auto-draw
-                          </label>
+                      {scene.customImageDataUrl && !expandedDescIds[scene.id] ? (
+                        <div className="flex h-full items-end">
                           <button
                             type="button"
-                            onClick={() => drawFromDescription(scene)}
-                            className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-800 transition-colors hover:bg-blue-100"
-                            title="Compose a matching whiteboard vector doodle directly from your description"
+                            onClick={() =>
+                              setExpandedDescIds((prev) => ({ ...prev, [scene.id]: true }))
+                            }
+                            className="inline-flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-xs text-zinc-600 transition-colors hover:bg-zinc-100"
                           >
-                            <Wand2 className="h-3 w-3" />
-                            Draw from Description
+                            <span className="inline-flex items-center gap-1.5">
+                              <Lock className="h-3 w-3 text-zinc-400" />
+                              <span>Sketch description locked to uploaded photo</span>
+                            </span>
+                            <span className="inline-flex shrink-0 items-center gap-1 font-medium text-zinc-700">
+                              Show notes
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            </span>
                           </button>
                         </div>
-                      </div>
-                      <textarea
-                        id={`sketch-${scene.id}`}
-                        rows={2}
-                        value={scene.sketchDescription}
-                        onChange={(e) => handleSketchDescriptionChange(scene, e.target.value)}
-                        placeholder="e.g., brain vs phone distraction, or day 1 -> day 17 rocket chart 90%..."
-                        className="w-full resize-none rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs leading-relaxed text-zinc-800 placeholder:text-zinc-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/10"
-                      />
+                      ) : (
+                        <>
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <label
+                                htmlFor={`sketch-${scene.id}`}
+                                className="text-xs font-medium text-zinc-500"
+                              >
+                                Sketch description
+                              </label>
+                              {scene.customImageDataUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedDescIds((prev) => ({ ...prev, [scene.id]: false }))
+                                  }
+                                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-800"
+                                >
+                                  <ChevronDown className="h-3 w-3" />
+                                  Hide
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-3">
+                              {scene.customImageDataUrl ? (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[11px] text-zinc-500"
+                                  title="Auto-draw is paused so typing notes won't replace your uploaded photo"
+                                >
+                                  <Lock className="h-3 w-3 text-zinc-400" />
+                                  Photo safe
+                                </span>
+                              ) : (
+                                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-500">
+                                  <input
+                                    type="checkbox"
+                                    checked={autoDraw}
+                                    onChange={(e) => setAutoDraw(e.target.checked)}
+                                    className="h-3 w-3 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+                                  />
+                                  Auto-draw
+                                </label>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => drawFromDescription(scene)}
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-800 transition-colors hover:bg-blue-100"
+                                title={
+                                  scene.customImageDataUrl
+                                    ? 'Replace the uploaded photo with a vector doodle from this description'
+                                    : 'Compose a matching whiteboard vector doodle directly from your description'
+                                }
+                              >
+                                <Wand2 className="h-3 w-3" />
+                                {scene.customImageDataUrl ? 'Replace with Doodle' : 'Draw from Description'}
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            id={`sketch-${scene.id}`}
+                            rows={2}
+                            value={scene.sketchDescription}
+                            onChange={(e) => handleSketchDescriptionChange(scene, e.target.value)}
+                            placeholder={
+                              scene.customImageDataUrl
+                                ? 'Optional export note / image description (won’t replace your photo)...'
+                                : 'e.g., brain vs phone distraction, or day 1 -> day 17 rocket chart 90%...'
+                            }
+                            className="w-full resize-none rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs leading-relaxed text-zinc-800 placeholder:text-zinc-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/10"
+                          />
+                        </>
+                      )}
                     </div>
                     <div>
                       <label
