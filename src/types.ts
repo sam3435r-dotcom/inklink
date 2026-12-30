@@ -1,4 +1,4 @@
-export type BoardTheme = 'white' | 'cream' | 'chalkboard';
+export type BoardTheme = 'white' | 'cream' | 'chalkboard' | 'blueprint' | 'notebook' | 'vintage';
 
 export type DrawSpeed = 'voice-sync' | 'natural' | 'fast' | 'instant';
 
@@ -31,12 +31,12 @@ export interface MarkerColorOption {
 }
 
 export const MARKER_COLORS: MarkerColorOption[] = [
-  { id: 'ink', label: 'Ink Black', hex: '#141414', recommendedOn: ['white', 'cream'] },
-  { id: 'cobalt', label: 'Draft Cobalt', hex: '#1D4ED8', recommendedOn: ['white', 'cream'] },
-  { id: 'crimson', label: 'Studio Red', hex: '#B91C1C', recommendedOn: ['white', 'cream'] },
-  { id: 'teal', label: 'Forest Teal', hex: '#0F766E', recommendedOn: ['white', 'cream'] },
-  { id: 'chalk', label: 'Chalk White', hex: '#F4F4F0', recommendedOn: ['chalkboard'] },
-  { id: 'yellow', label: 'Chalk Yellow', hex: '#FDE047', recommendedOn: ['chalkboard'] },
+  { id: 'ink', label: 'Ink Black', hex: '#141414', recommendedOn: ['white', 'cream', 'notebook', 'vintage'] },
+  { id: 'cobalt', label: 'Draft Cobalt', hex: '#1D4ED8', recommendedOn: ['white', 'cream', 'notebook', 'vintage'] },
+  { id: 'crimson', label: 'Studio Red', hex: '#B91C1C', recommendedOn: ['white', 'cream', 'notebook', 'vintage'] },
+  { id: 'teal', label: 'Forest Teal', hex: '#0F766E', recommendedOn: ['white', 'cream', 'notebook', 'vintage'] },
+  { id: 'chalk', label: 'Chalk White', hex: '#F4F4F0', recommendedOn: ['chalkboard', 'blueprint'] },
+  { id: 'yellow', label: 'Chalk Yellow', hex: '#FDE047', recommendedOn: ['chalkboard', 'blueprint'] },
 ];
 
 export type DoodleElement =
@@ -116,6 +116,21 @@ export type CaptionStyle = 'bar' | 'outline' | 'highlight' | 'minimal';
 export type CaptionPosition = 'bottom' | 'center' | 'top';
 export type AspectRatio = '16:9' | '9:16' | '1:1';
 
+export type OverlayPosition = 'left' | 'right' | 'top' | 'bottom' | 'center';
+export type OverlaySize = 'sm' | 'md' | 'lg';
+export type OverlayTiming = 'start' | 'mid' | 'after-draw';
+export type OverlayFrame = 'card' | 'border' | 'window';
+
+export interface SceneOverlayImage {
+  dataUrl: string;
+  position: OverlayPosition;
+  size: OverlaySize;
+  timing: OverlayTiming;
+  frame: OverlayFrame;
+  /** 0.35 to 1.0 — controls how solidly the screenshot blends into the scene */
+  opacity?: number;
+}
+
 export interface Scene {
   id: string;
   title: string;
@@ -128,6 +143,7 @@ export interface Scene {
   customImageDataUrl?: string;
   customImageBlend?: boolean;
   customImageTraceDetail?: 'light' | 'balanced' | 'detailed';
+  overlayImage?: SceneOverlayImage;
   transition?: SceneTransition;
   cameraMotion?: CameraMotion;
 }
@@ -137,7 +153,10 @@ export type VoiceoverTunePreset =
   | 'podcast-clean'
   | 'warm-studio'
   | 'crisp-clarity'
-  | 'heavy-noise-cut';
+  | 'heavy-noise-cut'
+  | 'deep-doc'
+  | 'fast-shorts'
+  | 'stadium-hype';
 
 export interface VoiceoverTuneSettings {
   preset: VoiceoverTunePreset;
@@ -221,6 +240,22 @@ export interface ProjectSettings {
   captionStyle?: CaptionStyle;
   captionPosition?: CaptionPosition;
   aspectRatio?: AspectRatio;
+  /** Slim retention progress line along the very top edge of the video */
+  showRetentionBar?: boolean;
+  /** Compact live 7-bar audio wave pulsing to the voiceover */
+  showWaveformBadge?: boolean;
+  /** Subtle corner channel handle / watermark text (e.g. @YourChannel) */
+  watermarkText?: string;
+  /** Animated closing end card during the last ~3.2s */
+  endCardEnabled?: boolean;
+  endCardTitle?: string;
+  endCardSubtitle?: string;
+  /** Synthesized copyright-free marker, transition & story-beat SFX */
+  sfxEnabled?: boolean;
+  /** 0 to 1 master volume for SFX and stings (default 0.35) */
+  sfxVolume?: number;
+  /** Subtle 3s intro hook riser & warm closing outro chime */
+  hookOutroSting?: boolean;
 }
 
 export interface VideoProject {

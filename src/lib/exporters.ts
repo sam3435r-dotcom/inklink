@@ -6,6 +6,7 @@ import {
   getMusicGainAtTime,
   getTotalDuration,
 } from './audio';
+import { scheduleProjectSfx } from './sfxEngine';
 import { renderWhiteboardFrame } from './whiteboardRenderer';
 
 function triggerDownload(blob: Blob, filename: string): void {
@@ -154,6 +155,9 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
   const useMusic = Boolean(musicBlob && musicMeta && !musicMeta.muted && musicMeta.volume > 0);
   const useClip = Boolean(clipBlob && clipMeta);
   const useClipAudio = Boolean(useClip && clipMeta && !clipMeta.muted && clipMeta.volume > 0);
+  const useSfx = Boolean(
+    (settings.sfxEnabled || settings.hookOutroSting) && (settings.sfxVolume ?? 0.35) > 0.001
+  );
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -182,6 +186,8 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
   let audioUrl: string | null = null;
   let musicUrl: string | null = null;
   let clipUrl: string | null = null;
+  let stopSfx: (() => void) | null = null;
+  let audioDest: MediaStreamAudioDestinationNode | null = null;
 
   if (useClip && clipBlob && clipMeta) {
     clipUrl = URL.createObjectURL(clipBlob);
@@ -202,11 +208,11 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
     });
   }
 
-  if (audioBlob || useMusic || useClipAudio) {
+  if (audioBlob || useMusic || useClipAudio || useSfx) {
     const AudioCtx =
       window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     audioCtx = new AudioCtx();
-    const dest = audioCtx.createMediaStreamDestination();
+    audioDest = audioCtx.createMediaStreamDestination();
 
     if (audioBlob) {
       audioUrl = URL.createObjectURL(audioBlob);
@@ -217,7 +223,7 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
       const voGain = audioCtx.createGain();
       voGain.gain.value = voVol;
       voSource.connect(voGain);
-      voGain.connect(dest);
+      voGain.connect(audioDest);
     }
 
     if (useMusic && musicBlob && musicMeta) {
@@ -230,7 +236,7 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
       musicGain = audioCtx.createGain();
       musicGain.gain.value = Math.max(0, Math.min(1, musicMeta.volume));
       mSource.connect(musicGain);
-      musicGain.connect(dest);
+      musicGain.connect(audioDest);
     }
 
     if (useClipAudio && clipVideoEl && clipMeta) {
@@ -239,13 +245,13 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
         clipGain = audioCtx.createGain();
         clipGain.gain.value = 0; // turned up only while playhead is inside clip window
         cSource.connect(clipGain);
-        clipGain.connect(dest);
+        clipGain.connect(audioDest);
       } catch {
         // ignore if media element has no audio track
       }
     }
 
-    dest.stream.getAudioTracks().forEach((t) => tracks.push(t));
+    audioDest.stream.getAudioTracks().forEach((t) => tracks.push(t));
   }
 
   const combinedStream = new MediaStream(tracks);
@@ -297,6 +303,10 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       if (musicUrl) URL.revokeObjectURL(musicUrl);
       if (clipUrl) URL.revokeObjectURL(clipUrl);
+      if (stopSfx) {
+        stopSfx();
+        stopSfx = null;
+      }
       if (audioCtx) void audioCtx.close();
       combinedStream.getTracks().forEach((t) => t.stop());
     };
@@ -333,7 +343,12 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
     };
 
     recorder.start(200);
-    if (audioCtx) void audioCtx.resume();
+    if (audioCtx) {
+      void audioCtx.resume();
+      if (useSfx && audioDest) {
+        stopSfx = scheduleProjectSfx(audioCtx, audioDest, project.scenes, totalSec, settings, 0);
+      }
+    }
     if (audioEl) {
       void audioEl.play().catch(() => {
         // fallback to wall clock if autoplay restricted

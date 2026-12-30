@@ -8,9 +8,19 @@ import {
   type VideoClipMeta,
   type VoiceoverMeta,
 } from '../types';
-import { getActiveSceneIndex, splitNarrationToCaption } from './audio';
+import { getActiveSceneIndex, getTotalDuration, splitNarrationToCaption } from './audio';
+import {
+  drawEndCard,
+  drawLiveWaveformBadge,
+  drawRetentionBar,
+  drawWatermark,
+} from './brandOverlays';
 import { TRACE_BOX, traceImageElementToDoodle, type TraceDetail } from './imageToSketch';
 import { drawStoryBeatsOverlay } from './storyBeats';
+
+export function isDarkBoard(theme: BoardTheme): boolean {
+  return theme === 'chalkboard' || theme === 'blueprint';
+}
 
 export const BOARD_PALETTES: Record<
   BoardTheme,
@@ -59,15 +69,52 @@ export const BOARD_PALETTES: Record<
     captionText: '#F4F4F0',
     frameBorder: '#2C3E35',
   },
+  blueprint: {
+    bg: '#0F2942',
+    grain: 'rgba(125, 211, 252, 0.08)',
+    defaultInk: '#F0F9FF',
+    accentInk: '#38BDF8',
+    tintFill: 'rgba(56, 189, 248, 0.16)',
+    mutedInk: '#93C5FD',
+    captionBg: 'rgba(8, 22, 36, 0.88)',
+    captionText: '#F0F9FF',
+    frameBorder: '#1E466E',
+  },
+  notebook: {
+    bg: '#FCFDFF',
+    grain: 'rgba(59, 130, 246, 0.08)',
+    defaultInk: '#18181B',
+    accentInk: '#1D4ED8',
+    tintFill: 'rgba(29, 78, 216, 0.09)',
+    mutedInk: '#64748B',
+    captionBg: 'rgba(24, 24, 27, 0.88)',
+    captionText: '#FFFFFF',
+    frameBorder: '#CBD5E1',
+  },
+  vintage: {
+    bg: '#F1E6CE',
+    grain: 'rgba(120, 83, 38, 0.06)',
+    defaultInk: '#261C12',
+    accentInk: '#9A3412',
+    tintFill: 'rgba(154, 52, 18, 0.10)',
+    mutedInk: '#6E5A44',
+    captionBg: 'rgba(38, 28, 18, 0.90)',
+    captionText: '#F7EFE0',
+    frameBorder: '#D8C6A3',
+  },
 };
 
 export function getEffectiveAccentColor(theme: BoardTheme, markerColor: string): string {
-  if (theme === 'chalkboard') {
-    if (markerColor.toUpperCase() === '#F4F4F0') return '#FDE047';
+  if (isDarkBoard(theme)) {
+    if (markerColor.toUpperCase() === '#F4F4F0') return theme === 'blueprint' ? '#38BDF8' : '#FDE047';
     if (markerColor.toUpperCase() === '#FDE047') return '#7DD3FC';
     return markerColor;
   }
   const upper = markerColor.toUpperCase();
+  if (theme === 'vintage') {
+    if (upper === '#141414') return '#9A3412';
+    if (upper === '#B91C1C') return '#1D4ED8';
+  }
   if (upper === '#141414') return '#1D4ED8';
   if (upper === '#1D4ED8') return '#B91C1C';
   if (upper === '#B91C1C') return '#1D4ED8';
@@ -76,15 +123,15 @@ export function getEffectiveAccentColor(theme: BoardTheme, markerColor: string):
 }
 
 export function getEffectivePrimaryColor(theme: BoardTheme, markerColor: string): string {
-  if (theme === 'chalkboard') {
+  if (isDarkBoard(theme)) {
     const upper = markerColor.toUpperCase();
     if (upper === '#141414' || upper === '#1D4ED8' || upper === '#0F766E') {
-      return '#F4F4F0';
+      return theme === 'blueprint' ? '#F0F9FF' : '#F4F4F0';
     }
     return markerColor;
   }
   const upper = markerColor.toUpperCase();
-  if (upper === '#F4F4F0' || upper === '#FDE047') return '#141414';
+  if (upper === '#F4F4F0' || upper === '#FDE047') return theme === 'vintage' ? '#261C12' : '#141414';
   return markerColor;
 }
 
@@ -502,6 +549,99 @@ function drawBoardBackground(
     grad.addColorStop(1, 'rgba(180, 155, 120, 0.08)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
+  } else if (theme === 'blueprint') {
+    // Technical architectural blueprint grid with major & minor lines
+    const minor = Math.max(18, Math.round(width / 44));
+    const major = minor * 4;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.11)';
+    ctx.lineWidth = 1;
+    for (let gx = minor; gx < width; gx += minor) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, height);
+      ctx.stroke();
+    }
+    for (let gy = minor; gy < height; gy += minor) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(width, gy);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.22)';
+    ctx.lineWidth = 1.25;
+    for (let gx = major; gx < width; gx += major) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, height);
+      ctx.stroke();
+    }
+    for (let gy = major; gy < height; gy += major) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(width, gy);
+      ctx.stroke();
+    }
+    const grad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.45,
+      width * 0.1,
+      width * 0.5,
+      height * 0.5,
+      width * 0.72
+    );
+    grad.addColorStop(0, 'rgba(56, 189, 248, 0.08)');
+    grad.addColorStop(1, 'rgba(2, 12, 27, 0.34)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  } else if (theme === 'notebook') {
+    // Classic pale-blue graph notebook with subtle red margin line
+    const step = Math.max(22, Math.round(width / 36));
+    ctx.save();
+    ctx.strokeStyle = 'rgba(59, 130, 246, 0.13)';
+    ctx.lineWidth = 1;
+    for (let gx = step; gx < width; gx += step) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, height);
+      ctx.stroke();
+    }
+    for (let gy = step; gy < height; gy += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(width, gy);
+      ctx.stroke();
+    }
+    const marginX = Math.round(width * 0.065);
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.28)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(marginX, 0);
+    ctx.lineTo(marginX, height);
+    ctx.stroke();
+    ctx.restore();
+  } else if (theme === 'vintage') {
+    // Warm aged newsprint vignette with subtle fiber flecks
+    const grad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.46,
+      width * 0.12,
+      width * 0.5,
+      height * 0.5,
+      width * 0.68
+    );
+    grad.addColorStop(0, 'rgba(255, 248, 228, 0.42)');
+    grad.addColorStop(1, 'rgba(138, 96, 48, 0.22)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = 'rgba(110, 74, 34, 0.06)';
+    const gap = Math.max(26, Math.round(width / 28));
+    for (let gx = gap; gx < width; gx += gap) {
+      for (let gy = gap; gy < height; gy += gap) {
+        if ((gx + gy) % 3 === 0) ctx.fillRect(gx, gy, 2, 1.2);
+      }
+    }
   } else {
     // Chalkboard dusty vignette
     const grad = ctx.createRadialGradient(
@@ -530,14 +670,14 @@ function drawPenCursor(
   ctx.translate(x, y);
 
   // Soft shadow underneath pen
-  ctx.fillStyle = theme === 'chalkboard' ? 'rgba(0,0,0,0.35)' : 'rgba(0,0,0,0.12)';
+  ctx.fillStyle = isDarkBoard(theme) ? 'rgba(0,0,0,0.35)' : 'rgba(0,0,0,0.12)';
   ctx.beginPath();
   ctx.ellipse(6, 5, 10, 4, 0.3, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.rotate(-Math.PI / 4);
-  if (theme === 'chalkboard') {
-    // Chalk stick
+  if (isDarkBoard(theme)) {
+    // Chalk stick / technical stylus
     ctx.fillStyle = '#F8FAFC';
     ctx.strokeStyle = '#94A3B8';
     ctx.lineWidth = 1.5;
@@ -922,11 +1062,11 @@ export function renderWhiteboardFrame(
         ctx.fillStyle =
           el.fill === 'solid'
             ? strokeCol
-            : el.accent
-              ? boardTheme === 'chalkboard'
+              : el.accent
+              ? isDarkBoard(boardTheme)
                 ? 'rgba(253, 224, 71, 0.18)'
                 : palette.tintFill
-              : boardTheme === 'chalkboard'
+              : isDarkBoard(boardTheme)
                 ? 'rgba(255, 255, 255, 0.08)'
                 : 'rgba(24, 24, 27, 0.055)';
         ctx.beginPath();
@@ -997,11 +1137,123 @@ export function renderWhiteboardFrame(
     ctx.globalAlpha = blendEase;
     ctx.globalCompositeOperation = 'source-over';
     const imageToDraw =
-      boardTheme === 'chalkboard' && scene.customImageDataUrl
+      isDarkBoard(boardTheme) && scene.customImageDataUrl
         ? getChalkboardPreparedImage(scene.customImageDataUrl, uploadedImg)
         : uploadedImg;
     ctx.drawImage(imageToDraw, dx, dy, dw, dh);
     ctx.restore();
+  }
+
+  // Per-scene external picture / screenshot overlay (demonstrate left, right, top, bottom, or center)
+  if (scene.overlayImage?.dataUrl) {
+    const ov = scene.overlayImage;
+    const ovImg = getLoadedImage(ov.dataUrl);
+    if (ovImg && ovImg.naturalWidth > 0) {
+      let revealT = 1;
+      if (ov.timing === 'start') {
+        revealT = Math.max(0, Math.min(1, rawProgress / 0.14));
+      } else if (ov.timing === 'mid') {
+        revealT = Math.max(0, Math.min(1, (rawProgress - 0.36) / 0.16));
+      } else {
+        revealT = Math.max(0, Math.min(1, (drawProgress - 0.78) / 0.16));
+      }
+      if (revealT > 0.01) {
+        const ease = revealT * revealT * (3 - 2 * revealT);
+        const popScale = 0.92 + ease * 0.08;
+        const sizeMap = {
+          sm: { maxW: 205, maxH: 138 },
+          md: { maxW: 288, maxH: 194 },
+          lg: { maxW: 392, maxH: 256 },
+        };
+        const box = sizeMap[ov.size ?? 'md'];
+        const headerH = ov.frame === 'window' ? 18 : 0;
+        const pad = ov.frame === 'card' ? 6 : ov.frame === 'window' ? 3 : 0;
+        const imgAspect = ovImg.naturalWidth / Math.max(1, ovImg.naturalHeight);
+        let dw = box.maxW;
+        let dh = dw / imgAspect;
+        if (dh > box.maxH) {
+          dh = box.maxH;
+          dw = dh * imgAspect;
+        }
+        const totalW = dw + pad * 2;
+        const totalH = dh + pad * 2 + headerH;
+
+        let cx = 400;
+        let cy = 216;
+        if (ov.position === 'left') {
+          cx = 40 + totalW / 2;
+          cy = 216;
+        } else if (ov.position === 'right') {
+          cx = 760 - totalW / 2;
+          cy = 216;
+        } else if (ov.position === 'top') {
+          cx = 400;
+          cy = 68 + totalH / 2;
+        } else if (ov.position === 'bottom') {
+          cx = 400;
+          cy = 368 - totalH / 2;
+        }
+
+        const isDark = isDarkBoard(boardTheme);
+        const targetOpacity = Math.max(0.35, Math.min(1, ov.opacity ?? 1));
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(popScale, popScale);
+        ctx.globalAlpha = ease * targetOpacity;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+
+        const x0 = -totalW / 2;
+        const y0 = -totalH / 2;
+        const radius = ov.frame === 'border' ? 4 : 10;
+
+        // Soft grounding drop shadow
+        ctx.save();
+        ctx.fillStyle = isDark ? 'rgba(0,0,0,0.42)' : 'rgba(15,23,42,0.16)';
+        ctx.beginPath();
+        ctx.roundRect(x0 + 3, y0 + 5, totalW, totalH, radius);
+        ctx.fill();
+        ctx.restore();
+
+        // Outer frame surface
+        ctx.fillStyle = isDark ? '#18221D' : '#FFFFFF';
+        ctx.strokeStyle = isDark ? 'rgba(244,244,240,0.35)' : 'rgba(24,24,27,0.22)';
+        ctx.lineWidth = ov.frame === 'border' ? 2.5 : 1.5;
+        ctx.beginPath();
+        ctx.roundRect(x0, y0, totalW, totalH, radius);
+        ctx.fill();
+        ctx.stroke();
+
+        // Optional window header bar with 3 subtle dots (great for screenshots)
+        if (ov.frame === 'window') {
+          ctx.fillStyle = isDark ? '#24332B' : '#F4F4F5';
+          ctx.beginPath();
+          ctx.roundRect(x0 + 1, y0 + 1, totalW - 2, headerH, [9, 9, 0, 0]);
+          ctx.fill();
+          const dotCols = ['#EF4444', '#F59E0B', '#22C55E'];
+          dotCols.forEach((col, di) => {
+            ctx.fillStyle = col;
+            ctx.beginPath();
+            ctx.arc(x0 + 11 + di * 10, y0 + headerH / 2 + 1, 2.6, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+
+        // Clipped screenshot / picture image
+        const ix = x0 + pad;
+        const iy = y0 + pad + headerH;
+        const imgRadius = ov.frame === 'border' ? 3 : ov.frame === 'window' ? 5 : 6;
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(ix, iy, dw, dh, imgRadius);
+        ctx.clip();
+        ctx.drawImage(ovImg, ix, iy, dw, dh);
+        ctx.restore();
+
+        ctx.restore();
+      }
+    }
   }
 
   // Animated caption-synced storytelling beats (icons, stats & keyword pop-ups around the board)
@@ -1025,7 +1277,7 @@ export function renderWhiteboardFrame(
     if (isSplitLeft || isSplitRight) {
       ctx.restore();
       const dividerCol =
-        boardTheme === 'chalkboard' ? 'rgba(255,255,255,0.22)' : 'rgba(24,24,27,0.18)';
+        isDarkBoard(boardTheme) ? 'rgba(255,255,255,0.22)' : 'rgba(24,24,27,0.18)';
       if (isPortrait) {
         const vidY = isSplitLeft ? 0 : height * 0.5;
         drawVideoCover(
@@ -1151,7 +1403,7 @@ export function renderWhiteboardFrame(
           ctx.fillText(line, centerX, boxY + 25 + i * lineH);
         });
       } else if (capStyle === 'minimal') {
-        ctx.fillStyle = boardTheme === 'chalkboard' ? '#F4F4F0' : '#18181B';
+        ctx.fillStyle = isDarkBoard(boardTheme) ? '#F4F4F0' : '#18181B';
         ctx.globalAlpha = 0.92;
         lines.forEach((line, i) => {
           ctx.fillText(line, centerX, boxY + 25 + i * lineH);
@@ -1250,5 +1502,52 @@ export function renderWhiteboardFrame(
       }
       ctx.restore();
     }
+  }
+
+  // Channel branding, live waveform badge, animated end card & retention progress bar
+  const totalDur = getTotalDuration(scenes, extras?.voiceover?.duration);
+  const darkSurface = isDarkBoard(boardTheme);
+
+  if (settings.watermarkText?.trim()) {
+    drawWatermark(ctx, width, height, settings.watermarkText, darkSurface, showCaptions);
+  }
+
+  if (settings.showWaveformBadge) {
+    drawLiveWaveformBadge(
+      ctx,
+      width,
+      height,
+      extras?.voiceover,
+      currentTime,
+      primaryInk,
+      accentInk,
+      darkSurface
+    );
+  }
+
+  if (settings.endCardEnabled && totalDur > 4) {
+    const endWindow = 3.2;
+    const endStart = Math.max(0.5, totalDur - endWindow);
+    if (currentTime >= endStart) {
+      const endP = Math.max(0, Math.min(1, (currentTime - endStart) / 0.85));
+      drawEndCard(
+        ctx,
+        width,
+        height,
+        endP,
+        settings.endCardTitle || 'Thanks for watching!',
+        settings.endCardSubtitle || 'Subscribe for more stories',
+        settings.watermarkText || '',
+        boardTheme,
+        primaryInk,
+        accentInk,
+        palette.bg,
+        darkSurface
+      );
+    }
+  }
+
+  if (settings.showRetentionBar) {
+    drawRetentionBar(ctx, width, height, currentTime, totalDur, accentInk, darkSurface);
   }
 }

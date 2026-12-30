@@ -5,6 +5,7 @@ import {
   BOARD_PALETTES,
   getEffectiveAccentColor,
   getEffectivePrimaryColor,
+  isDarkBoard,
 } from '../lib/whiteboardRenderer';
 
 interface FreehandStroke {
@@ -72,7 +73,7 @@ export function FreehandPadModal({
 
     // Subtle safe-area guide line above caption margin
     ctx.save();
-    ctx.strokeStyle = boardTheme === 'chalkboard' ? 'rgba(255,255,255,0.12)' : 'rgba(24,24,27,0.08)';
+    ctx.strokeStyle = isDarkBoard(boardTheme) ? 'rgba(255,255,255,0.14)' : 'rgba(24,24,27,0.08)';
     ctx.setLineDash([6, 6]);
     ctx.lineWidth = 1;
     ctx.beginPath();

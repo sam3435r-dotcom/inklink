@@ -25,6 +25,7 @@ import {
   stopDraftSpeech,
   type SpeechVoiceOption,
 } from './lib/speech';
+import { buildProjectSfxCues, playLiveSfxCue } from './lib/sfxEngine';
 import {
   deleteMusicBlob,
   deleteRawVoiceoverBlob,
@@ -112,6 +113,7 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
+  const prevSfxTimeRef = useRef<number>(0);
 
   // Undo / Redo editing history stack for scene cuts, splits, effects & deletes
   const [pastScenes, setPastScenes] = useState<Scene[][]>([]);
@@ -372,6 +374,30 @@ export default function App() {
     };
   }, [isPlaying, audioUrl, musicUrl, draftSpeechEnabled, draftSpeechAutoPace, playbackRate, totalDuration]);
 
+  // Trigger live copyright-free SFX & stings when playhead crosses cue timestamps
+  useEffect(() => {
+    if (!isPlaying || isMuted || !activeProject) {
+      prevSfxTimeRef.current = currentTime;
+      return;
+    }
+    const s = activeProject.settings;
+    if (!s.sfxEnabled && !s.hookOutroSting) {
+      prevSfxTimeRef.current = currentTime;
+      return;
+    }
+    const prevT = prevSfxTimeRef.current;
+    prevSfxTimeRef.current = currentTime;
+    // Ignore large manual seeks
+    if (currentTime < prevT || currentTime - prevT > 0.65) return;
+    const cues = buildProjectSfxCues(activeProject.scenes, totalDuration, s);
+    const vol = s.sfxVolume ?? 0.35;
+    for (const cue of cues) {
+      if (cue.time >= prevT && cue.time < currentTime) {
+        playLiveSfxCue(cue, vol);
+      }
+    }
+  }, [currentTime, isPlaying, isMuted, activeProject, totalDuration]);
+
   // Speak active scene narration aloud when Draft Speech is toggled on
   const activeSceneIdx = useMemo(
     () => (activeProject ? getActiveSceneIndex(activeProject.scenes, currentTime) : 0),
@@ -451,6 +477,7 @@ export default function App() {
   const handleSeek = useCallback(
     (time: number) => {
       const clamped = Math.max(0, Math.min(totalDuration, time));
+      prevSfxTimeRef.current = clamped;
       setCurrentTime(clamped);
       spokenSceneIdxRef.current = -1;
       stopDraftSpeech();

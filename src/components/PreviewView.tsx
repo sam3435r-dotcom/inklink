@@ -1,7 +1,8 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Image as ImageIcon,
   Pause,
   Play,
   RotateCcw,
@@ -24,8 +25,9 @@ import {
   getCanvasDimensions,
   getTotalDuration,
 } from '../lib/audio';
-import { renderWhiteboardFrame } from '../lib/whiteboardRenderer';
+import { isDarkBoard, renderWhiteboardFrame } from '../lib/whiteboardRenderer';
 import { HelpTip } from './HelpTip';
+import { ThumbnailMakerModal } from './ThumbnailMakerModal';
 
 interface PreviewViewProps {
   project: VideoProject;
@@ -49,7 +51,10 @@ interface PreviewViewProps {
 const BOARD_THEMES: Array<{ id: BoardTheme; label: string; swatch: string }> = [
   { id: 'white', label: 'Clean White', swatch: '#FFFFFF' },
   { id: 'cream', label: 'Warm Cream', swatch: '#FAF6EE' },
+  { id: 'notebook', label: 'Graph Notebook', swatch: '#FCFDFF' },
+  { id: 'vintage', label: 'Vintage Paper', swatch: '#F1E6CE' },
   { id: 'chalkboard', label: 'Chalkboard', swatch: '#1E2A24' },
+  { id: 'blueprint', label: 'Blueprint Grid', swatch: '#0F2942' },
 ];
 
 const DRAW_SPEEDS: Array<{ id: DrawSpeed; label: string }> = [
@@ -78,6 +83,7 @@ export function PreviewView({
   onUpdateSettings,
 }: PreviewViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [thumbOpen, setThumbOpen] = useState(false);
   const totalSec = getTotalDuration(project.scenes, project.voiceover?.duration);
   const activeIdx = getActiveSceneIndex(project.scenes, currentTime);
   const activeScene = project.scenes[activeIdx];
@@ -107,13 +113,15 @@ export function PreviewView({
   }, [project.scenes, project.voiceover, project.videoClip, currentTime, settings, clipVideoRef]);
 
   const handleBoardTheme = (theme: BoardTheme) => {
+    const dark = isDarkBoard(theme);
     const nextColor =
-      theme === 'chalkboard' &&
+      dark &&
       (settings.markerColor === '#141414' ||
         settings.markerColor === '#1D4ED8' ||
-        settings.markerColor === '#0F766E')
+        settings.markerColor === '#0F766E' ||
+        settings.markerColor === '#B91C1C')
         ? '#F4F4F0'
-        : theme !== 'chalkboard' &&
+        : !dark &&
             (settings.markerColor === '#F4F4F0' || settings.markerColor === '#FDE047')
           ? '#141414'
           : settings.markerColor;
@@ -254,7 +262,13 @@ export function PreviewView({
                   <button
                     type="button"
                     onClick={onToggleMute}
-                    disabled={!audioUrl && !musicUrl && !draftSpeechEnabled}
+                    disabled={
+                      !audioUrl &&
+                      !musicUrl &&
+                      !draftSpeechEnabled &&
+                      !settings.sfxEnabled &&
+                      !settings.hookOutroSting
+                    }
                     className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50 disabled:opacity-35"
                     title={isMuted ? 'Unmute audio' : 'Mute audio'}
                     aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
@@ -349,10 +363,10 @@ export function PreviewView({
               <h2 className="text-sm font-semibold text-zinc-900">Board Style</h2>
               <HelpTip
                 label="Board Style"
-                text="Choose the background surface for your whiteboard scenes: clean white paper, warm cream, or dark chalkboard."
+                text="Choose the background surface for your scenes: white paper, warm cream, graph notebook, vintage paper, dark chalkboard, or technical blueprint grid."
               />
             </div>
-            <div className="mt-3 space-y-2">
+            <div className="mt-3 grid grid-cols-2 gap-1.5">
               {BOARD_THEMES.map((theme) => {
                 const active = settings.boardTheme === theme.id;
                 return (
@@ -360,17 +374,17 @@ export function PreviewView({
                     key={theme.id}
                     type="button"
                     onClick={() => handleBoardTheme(theme.id)}
-                    className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left text-sm transition-colors ${
+                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
                       active
                         ? 'border-blue-600 bg-blue-50/50 font-medium text-zinc-900'
                         : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
                     }`}
                   >
                     <span
-                      className="h-5 w-7 shrink-0 rounded border border-zinc-300"
+                      className="h-4 w-5 shrink-0 rounded border border-zinc-300"
                       style={{ backgroundColor: theme.swatch }}
                     />
-                    <span className="whitespace-nowrap">{theme.label}</span>
+                    <span className="truncate">{theme.label}</span>
                   </button>
                 );
               })}
@@ -545,8 +559,140 @@ export function PreviewView({
               </label>
             )}
           </div>
+
+          <div className="border-t border-zinc-200 pt-5 space-y-3">
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-sm font-semibold text-zinc-900">Channel Branding</h3>
+              <HelpTip
+                label="Channel Branding"
+                text="Add a slim top progress bar, a live corner audio wave pulsing to your voice, a subtle channel watermark, and an animated closing end card."
+              />
+            </div>
+            <label className="flex cursor-pointer items-center justify-between text-sm text-zinc-700">
+              <span>Retention progress bar</span>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.showRetentionBar)}
+                onChange={(e) => onUpdateSettings({ showRetentionBar: e.target.checked })}
+                className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between text-sm text-zinc-700">
+              <span>Live waveform badge</span>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.showWaveformBadge)}
+                onChange={(e) => onUpdateSettings({ showWaveformBadge: e.target.checked })}
+                className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+              />
+            </label>
+            <div>
+              <label className="block text-xs text-zinc-500">Watermark handle</label>
+              <input
+                type="text"
+                value={settings.watermarkText ?? ''}
+                onChange={(e) => onUpdateSettings({ watermarkText: e.target.value })}
+                placeholder="@YourChannel"
+                maxLength={28}
+                className="mt-1 w-full rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-800 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <label className="flex cursor-pointer items-center justify-between text-sm text-zinc-700">
+              <span>Animated end card</span>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.endCardEnabled)}
+                onChange={(e) => onUpdateSettings({ endCardEnabled: e.target.checked })}
+                className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+              />
+            </label>
+            {settings.endCardEnabled && (
+              <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50/70 p-2.5">
+                <input
+                  type="text"
+                  value={settings.endCardTitle ?? ''}
+                  onChange={(e) => onUpdateSettings({ endCardTitle: e.target.value })}
+                  placeholder="Thanks for watching!"
+                  maxLength={36}
+                  className="w-full rounded border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-800 focus:border-blue-600 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={settings.endCardSubtitle ?? ''}
+                  onChange={(e) => onUpdateSettings({ endCardSubtitle: e.target.value })}
+                  placeholder="Subscribe for more stories"
+                  maxLength={48}
+                  className="w-full rounded border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-800 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="border-t border-zinc-200 pt-5 space-y-3">
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-sm font-semibold text-zinc-900">Sound FX &amp; Stings</h3>
+              <HelpTip
+                label="Sound FX & Stings"
+                text="100% copyright-free synthesized audio baked into preview and video export: marker scribbles, soft scene whooshes, story-beat pops, 3s hook riser, and outro chime."
+              />
+            </div>
+            <label className="flex cursor-pointer items-center justify-between text-sm text-zinc-700">
+              <span>Auto sound effects</span>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.sfxEnabled)}
+                onChange={(e) => onUpdateSettings({ sfxEnabled: e.target.checked })}
+                className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between text-sm text-zinc-700">
+              <span>Hook &amp; outro sting</span>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.hookOutroSting)}
+                onChange={(e) => onUpdateSettings({ hookOutroSting: e.target.checked })}
+                className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
+              />
+            </label>
+            {(settings.sfxEnabled || settings.hookOutroSting) && (
+              <div>
+                <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                  <span>SFX volume</span>
+                  <span className="font-mono tabular-nums">
+                    {Math.round((settings.sfxVolume ?? 0.35) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={settings.sfxVolume ?? 0.35}
+                  onChange={(e) => onUpdateSettings({ sfxVolume: Number(e.target.value) })}
+                  className="studio-slider mt-1 w-full cursor-pointer"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="border-t border-zinc-200 pt-5">
+            <button
+              type="button"
+              onClick={() => setThumbOpen(true)}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-800 transition-colors hover:border-blue-300 hover:bg-blue-50/40"
+            >
+              <ImageIcon className="h-3.5 w-3.5 text-blue-700" />
+              Make YouTube Thumbnail
+            </button>
+          </div>
         </aside>
       </div>
+
+      <ThumbnailMakerModal
+        open={thumbOpen}
+        project={project}
+        onClose={() => setThumbOpen(false)}
+      />
     </div>
   );
 }

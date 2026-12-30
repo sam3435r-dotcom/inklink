@@ -94,6 +94,10 @@ export function saveProjects(projects: VideoProject[]): boolean {
             s.customImageDataUrl && s.customImageDataUrl.length < 40000
               ? s.customImageDataUrl
               : undefined,
+          overlayImage:
+            s.overlayImage && s.overlayImage.dataUrl.length < 40000
+              ? s.overlayImage
+              : undefined,
           doodle:
             s.doodle && s.doodle.elements.length > 120
               ? { viewBox: s.doodle.viewBox, elements: [] }

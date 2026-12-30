@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileText,
   Film,
+  Image as ImageIcon,
   Loader2,
   Subtitles,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import {
   exportWhiteboardWebm,
 } from '../lib/exporters';
 import { HelpTip } from './HelpTip';
+import { ThumbnailMakerModal } from './ThumbnailMakerModal';
 
 interface ExportViewProps {
   project: VideoProject;
@@ -37,6 +39,7 @@ export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportVi
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [downloadedKey, setDownloadedKey] = useState<string>('');
+  const [thumbOpen, setThumbOpen] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const totalSec = getTotalDuration(project.scenes, project.voiceover?.duration);
@@ -326,7 +329,36 @@ export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportVi
             </button>
           </div>
         </div>
+
+        <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-5 sm:col-span-2">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <ImageIcon className="h-5 w-5 text-blue-700" />
+              <h3 className="mt-3 text-base font-semibold text-zinc-900">
+                YouTube Thumbnail (1280×720 PNG)
+              </h3>
+              <p className="mt-1 text-sm text-zinc-500">
+                Turn any scene into a bold, high-contrast HD thumbnail with a headline and optional badge.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setThumbOpen(true)}
+              disabled={project.scenes.length === 0}
+              className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100/70 disabled:opacity-50"
+            >
+              <ImageIcon className="h-4 w-4" />
+              Open Thumbnail Maker
+            </button>
+          </div>
+        </div>
       </div>
+
+      <ThumbnailMakerModal
+        open={thumbOpen}
+        project={project}
+        onClose={() => setThumbOpen(false)}
+      />
     </div>
   );
 }

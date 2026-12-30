@@ -1,4 +1,5 @@
 import { type BoardTheme } from '../types';
+import { isDarkBoard } from './whiteboardRenderer';
 
 export type StoryIconKind =
   | 'stat'
@@ -575,10 +576,12 @@ export function drawStoryBeatsOverlay(
   const beats = extractStoryBeats(narration, 4);
   if (beats.length === 0) return;
 
-  const isDark = boardTheme === 'chalkboard';
+  const isDark = isDarkBoard(boardTheme);
   const cardBg = isDark
-    ? 'rgba(24, 34, 29, 0.9)'
-    : boardTheme === 'cream'
+    ? boardTheme === 'blueprint'
+      ? 'rgba(12, 34, 56, 0.92)'
+      : 'rgba(24, 34, 29, 0.9)'
+    : boardTheme === 'cream' || boardTheme === 'vintage'
       ? 'rgba(255, 251, 244, 0.94)'
       : 'rgba(255, 255, 255, 0.94)';
 

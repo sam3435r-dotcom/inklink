@@ -7,6 +7,7 @@ import {
   ChevronRight,
   GripVertical,
   ImagePlus,
+  Layers,
   LayoutGrid,
   Loader2,
   Lock,
@@ -18,7 +19,15 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { type Scene, type SceneDoodle, type VideoProject } from '../types';
+import {
+  type OverlayFrame,
+  type OverlayPosition,
+  type OverlaySize,
+  type OverlayTiming,
+  type Scene,
+  type SceneDoodle,
+  type VideoProject,
+} from '../types';
 import { formatTime, getTotalDuration } from '../lib/audio';
 import { traceImageDataUrlToDoodle, type TraceDetail } from '../lib/imageToSketch';
 import { composeSketchFromDescription } from '../lib/sketchComposer';
@@ -62,6 +71,8 @@ export function StoryboardView({
   const [editPhotoSceneId, setEditPhotoSceneId] = useState<string | null>(null);
   const uploadTargetRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const overlayTargetRef = useRef<string | null>(null);
+  const overlayFileInputRef = useRef<HTMLInputElement>(null);
   const autoDrawTimersRef = useRef<Record<string, number>>({});
 
   const drawScene = project.scenes.find((s) => s.id === drawSceneId);
@@ -298,6 +309,39 @@ export function StoryboardView({
     reader.readAsDataURL(file);
   };
 
+  const handleUploadOverlayClick = (sceneId: string) => {
+    overlayTargetRef.current = sceneId;
+    overlayFileInputRef.current?.click();
+  };
+
+  const handleOverlaySelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetId = overlayTargetRef.current;
+    e.target.value = '';
+    if (!file || !targetId) return;
+    if (file.size > 6 * 1024 * 1024) {
+      setErrorMsg('Please choose an overlay screenshot or picture under 6 MB.');
+      return;
+    }
+    const existing = project.scenes.find((s) => s.id === targetId)?.overlayImage;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return;
+      setErrorMsg('');
+      updateScene(targetId, {
+        overlayImage: {
+          dataUrl: reader.result,
+          position: existing?.position ?? 'right',
+          size: existing?.size ?? 'md',
+          timing: existing?.timing ?? 'mid',
+          frame: existing?.frame ?? 'window',
+          opacity: existing?.opacity ?? 1,
+        },
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
   return (
     <div className="mx-auto max-w-6xl px-6 py-8">
       <input
@@ -305,6 +349,13 @@ export function StoryboardView({
         type="file"
         accept="image/png,image/jpeg,image/webp,image/svg+xml"
         onChange={handleImageSelected}
+        className="hidden"
+      />
+      <input
+        ref={overlayFileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        onChange={handleOverlaySelected}
         className="hidden"
       />
 
@@ -501,8 +552,36 @@ export function StoryboardView({
                       markerColor={project.settings.markerColor}
                       alt={scene.sketchDescription || scene.title}
                     />
+                    {scene.overlayImage && (
+                      <div
+                        className={`pointer-events-none absolute z-10 overflow-hidden rounded border border-zinc-300/90 bg-white shadow-sm ${
+                          scene.overlayImage.position === 'left'
+                            ? 'left-2 top-1/2 -translate-y-1/2'
+                            : scene.overlayImage.position === 'right'
+                              ? 'right-2 top-1/2 -translate-y-1/2'
+                              : scene.overlayImage.position === 'top'
+                                ? 'top-3 left-1/2 -translate-x-1/2'
+                                : scene.overlayImage.position === 'bottom'
+                                  ? 'bottom-3 left-1/2 -translate-x-1/2'
+                                  : 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2'
+                        } ${
+                          scene.overlayImage.size === 'sm'
+                            ? 'max-h-[34%] max-w-[28%]'
+                            : scene.overlayImage.size === 'lg'
+                              ? 'max-h-[58%] max-w-[50%]'
+                              : 'max-h-[46%] max-w-[38%]'
+                        }`}
+                        style={{ opacity: scene.overlayImage.opacity ?? 1 }}
+                      >
+                        <img
+                          src={scene.overlayImage.dataUrl}
+                          alt="Overlay preview"
+                          className="block h-full w-full object-contain"
+                        />
+                      </div>
+                    )}
                     {isGenerating && (
-                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/85 backdrop-blur-[1px]">
+                      <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-white/85 backdrop-blur-[1px]">
                         <Loader2 className="h-5 w-5 animate-spin text-blue-700" />
                         <span className="text-xs font-medium text-zinc-700">Tracing picture into ink strokes...</span>
                       </div>
@@ -536,6 +615,19 @@ export function StoryboardView({
                     >
                       <ImagePlus className="h-3.5 w-3.5" />
                       Upload
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUploadOverlayClick(scene.id)}
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        scene.overlayImage
+                          ? 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                          : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+                      }`}
+                      title="Add a second picture or screenshot that blends in left, right, top, bottom, or center on this scene"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      {scene.overlayImage ? 'Overlay ✓' : '+ Overlay'}
                     </button>
                     <button
                       type="button"
@@ -610,6 +702,164 @@ export function StoryboardView({
                         >
                           Done
                         </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {scene.overlayImage && (
+                    <div className="mt-2.5 space-y-2 rounded-lg border border-blue-200/80 bg-blue-50/40 px-2.5 py-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 font-medium text-blue-900">
+                          <Layers className="h-3 w-3" />
+                          Overlay Pic / Screenshot
+                          <HelpTip
+                            label="Overlay Pic / Screenshot"
+                            text="Places a second picture or screenshot on top of this same scene—great when a character is pointing at or explaining something."
+                          />
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleUploadOverlayClick(scene.id)}
+                            className="rounded bg-white px-1.5 py-0.5 font-medium text-zinc-700 hover:bg-zinc-100"
+                          >
+                            Replace
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateScene(scene.id, { overlayImage: undefined })}
+                            className="text-zinc-400 hover:text-red-600"
+                            title="Remove overlay picture"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="mr-1 text-zinc-500">Where:</span>
+                        {(['left', 'right', 'top', 'bottom', 'center'] as OverlayPosition[]).map(
+                          (pos) => (
+                            <button
+                              key={pos}
+                              type="button"
+                              onClick={() =>
+                                updateScene(scene.id, {
+                                  overlayImage: { ...scene.overlayImage!, position: pos },
+                                })
+                              }
+                              className={`rounded px-1.5 py-0.5 capitalize transition-colors ${
+                                scene.overlayImage!.position === pos
+                                  ? 'bg-blue-700 font-medium text-white'
+                                  : 'bg-white text-zinc-600 hover:bg-zinc-100'
+                              }`}
+                            >
+                              {pos === 'center' ? 'Middle' : pos}
+                            </button>
+                          )
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          <span className="text-zinc-500">Size:</span>
+                          {(
+                            [
+                              { id: 'sm', label: 'S' },
+                              { id: 'md', label: 'M' },
+                              { id: 'lg', label: 'L' },
+                            ] as Array<{ id: OverlaySize; label: string }>
+                          ).map((sz) => (
+                            <button
+                              key={sz.id}
+                              type="button"
+                              onClick={() =>
+                                updateScene(scene.id, {
+                                  overlayImage: { ...scene.overlayImage!, size: sz.id },
+                                })
+                              }
+                              className={`rounded px-1.5 py-0.5 font-mono transition-colors ${
+                                scene.overlayImage!.size === sz.id
+                                  ? 'bg-zinc-900 font-medium text-white'
+                                  : 'bg-white text-zinc-600 hover:bg-zinc-100'
+                              }`}
+                            >
+                              {sz.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <span className="text-zinc-500">When:</span>
+                          {(
+                            [
+                              { id: 'start', label: 'Start' },
+                              { id: 'mid', label: 'Mid' },
+                              { id: 'after-draw', label: 'After' },
+                            ] as Array<{ id: OverlayTiming; label: string }>
+                          ).map((tm) => (
+                            <button
+                              key={tm.id}
+                              type="button"
+                              onClick={() =>
+                                updateScene(scene.id, {
+                                  overlayImage: { ...scene.overlayImage!, timing: tm.id },
+                                })
+                              }
+                              className={`rounded px-1.5 py-0.5 transition-colors ${
+                                scene.overlayImage!.timing === tm.id
+                                  ? 'bg-zinc-900 font-medium text-white'
+                                  : 'bg-white text-zinc-600 hover:bg-zinc-100'
+                              }`}
+                            >
+                              {tm.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          <span className="text-zinc-500">Frame:</span>
+                          {(['card', 'border', 'window'] as OverlayFrame[]).map((fr) => (
+                            <button
+                              key={fr}
+                              type="button"
+                              onClick={() =>
+                                updateScene(scene.id, {
+                                  overlayImage: { ...scene.overlayImage!, frame: fr },
+                                })
+                              }
+                              className={`rounded px-1.5 py-0.5 capitalize transition-colors ${
+                                scene.overlayImage!.frame === fr
+                                  ? 'bg-zinc-900 font-medium text-white'
+                                  : 'bg-white text-zinc-600 hover:bg-zinc-100'
+                              }`}
+                            >
+                              {fr}
+                            </button>
+                          ))}
+                        </div>
+
+                        <label className="flex items-center gap-1.5 text-zinc-500">
+                          <span>Blend</span>
+                          <input
+                            type="range"
+                            min={0.4}
+                            max={1}
+                            step={0.05}
+                            value={scene.overlayImage!.opacity ?? 1}
+                            onChange={(e) =>
+                              updateScene(scene.id, {
+                                overlayImage: {
+                                  ...scene.overlayImage!,
+                                  opacity: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="h-1.5 w-16 accent-blue-700"
+                          />
+                        </label>
                       </div>
                     </div>
                   )}

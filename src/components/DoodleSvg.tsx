@@ -3,6 +3,7 @@ import {
   BOARD_PALETTES,
   getEffectiveAccentColor,
   getEffectivePrimaryColor,
+  isDarkBoard,
 } from '../lib/whiteboardRenderer';
 
 interface DoodleSvgProps {
@@ -42,8 +43,8 @@ export function DoodleSvg({
           referrerPolicy="no-referrer"
           className="h-full w-full object-contain p-3"
           style={{
-            mixBlendMode: boardTheme === 'chalkboard' ? 'screen' : 'multiply',
-            filter: boardTheme === 'chalkboard' ? 'invert(1) contrast(1.15)' : undefined,
+            mixBlendMode: isDarkBoard(boardTheme) ? 'screen' : 'multiply',
+            filter: isDarkBoard(boardTheme) ? 'invert(1) contrast(1.15)' : undefined,
           }}
         />
       </div>
@@ -81,7 +82,7 @@ export function DoodleSvg({
             : 'fill' in el && el.fill === 'tint'
               ? el.accent
                 ? palette.tintFill
-                : boardTheme === 'chalkboard'
+                : isDarkBoard(boardTheme)
                   ? 'rgba(255,255,255,0.08)'
                   : 'rgba(24,24,27,0.055)'
               : 'none';

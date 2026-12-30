@@ -77,6 +77,48 @@ export const VOICEOVER_TUNE_PRESETS: Array<{
       normalize: true,
     },
   },
+  {
+    id: 'deep-doc',
+    label: 'Deep Documentary',
+    description: 'Rich cinematic low-end authority with calm, smooth highs.',
+    settings: {
+      preset: 'deep-doc',
+      noiseReduction: 48,
+      warmthDb: 6.5,
+      clarityDb: 2.0,
+      deHarshHz: 8800,
+      compression: 68,
+      normalize: true,
+    },
+  },
+  {
+    id: 'fast-shorts',
+    label: 'Fast Shorts',
+    description: 'Punchy, loud, bright voice tailored to scroll-stopping vertical clips.',
+    settings: {
+      preset: 'fast-shorts',
+      noiseReduction: 60,
+      warmthDb: 1.5,
+      clarityDb: 6.0,
+      deHarshHz: 13800,
+      compression: 76,
+      normalize: true,
+    },
+  },
+  {
+    id: 'stadium-hype',
+    label: 'Stadium Hype',
+    description: 'High-energy broadcast presence built for sports & commentary.',
+    settings: {
+      preset: 'stadium-hype',
+      noiseReduction: 52,
+      warmthDb: 4.0,
+      clarityDb: 5.5,
+      deHarshHz: 12800,
+      compression: 82,
+      normalize: true,
+    },
+  },
 ];
 
 export const DEFAULT_TUNE_SETTINGS: VoiceoverTuneSettings = VOICEOVER_TUNE_PRESETS[1].settings;
