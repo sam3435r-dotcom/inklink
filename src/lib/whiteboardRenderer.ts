@@ -824,6 +824,8 @@ export interface WhiteboardRenderExtras {
   voiceover?: VoiceoverMeta;
   clipVideoEl?: HTMLVideoElement | null;
   clipMeta?: VideoClipMeta;
+  /** Ready HTMLVideoElement map keyed by SceneCustomVideoMeta.id or SceneOverlayImage.videoId */
+  sceneVideos?: Map<string, HTMLVideoElement>;
 }
 
 function wrapText(
@@ -1005,9 +1007,13 @@ export function renderWhiteboardFrame(
     primitives = getTracedImagePrimitives(scene.customImageDataUrl, uploadedImg, desiredDetail);
   }
 
-  // If user enabled "Blend Photo", wait until 100% of outlines finish (+ brief beat),
-  // then cross-fade strokes cleanly OUT as the crisp image fades IN (zero double-lines).
-  const hasBlendReveal = Boolean(scene.customImageBlend && uploadedImg);
+  // If user enabled "Blend Photo/Video", wait until 100% of outlines finish (+ brief beat),
+  // then cross-fade strokes cleanly OUT as the crisp image or live playing video fades IN.
+  const sceneVideoEl = scene.customVideo?.id
+    ? extras?.sceneVideos?.get(scene.customVideo.id) ?? null
+    : null;
+  const hasReadySceneVideo = Boolean(sceneVideoEl && sceneVideoEl.readyState >= 2 && sceneVideoEl.videoWidth > 0);
+  const hasBlendReveal = Boolean(scene.customImageBlend && (uploadedImg || hasReadySceneVideo));
   const strokeEndFrac = hasBlendReveal ? 0.8 : 1;
   const strokeProgress = Math.max(0, Math.min(1, drawProgress / strokeEndFrac));
   const blendT =
@@ -1119,14 +1125,20 @@ export function renderWhiteboardFrame(
     }
   }
 
-  // Optional full-clarity photo reveal strictly AFTER 100% of traced outlines finish drawing
-  if (hasBlendReveal && uploadedImg && blendEase > 0.005) {
-    const imgAspect = uploadedImg.naturalWidth / Math.max(1, uploadedImg.naturalHeight);
+  // Optional full-clarity photo OR live playing video reveal strictly AFTER 100% of traced outlines finish
+  if (hasBlendReveal && blendEase > 0.005) {
+    const srcW = hasReadySceneVideo && sceneVideoEl
+      ? sceneVideoEl.videoWidth
+      : uploadedImg?.naturalWidth || 16;
+    const srcH = hasReadySceneVideo && sceneVideoEl
+      ? sceneVideoEl.videoHeight
+      : uploadedImg?.naturalHeight || 9;
+    const mediaAspect = srcW / Math.max(1, srcH);
     let dw = TRACE_BOX.width;
-    let dh = dw / imgAspect;
+    let dh = dw / mediaAspect;
     if (dh > TRACE_BOX.height) {
       dh = TRACE_BOX.height;
-      dw = dh * imgAspect;
+      dw = dh * mediaAspect;
     }
     const dx = TRACE_BOX.x + (TRACE_BOX.width - dw) / 2;
     const dy = TRACE_BOX.y + (TRACE_BOX.height - dh) / 2;
@@ -1136,51 +1148,90 @@ export function renderWhiteboardFrame(
     ctx.imageSmoothingQuality = 'high';
     ctx.globalAlpha = blendEase;
     ctx.globalCompositeOperation = 'source-over';
-    const imageToDraw =
-      isDarkBoard(boardTheme) && scene.customImageDataUrl
-        ? getChalkboardPreparedImage(scene.customImageDataUrl, uploadedImg)
-        : uploadedImg;
-    ctx.drawImage(imageToDraw, dx, dy, dw, dh);
+    if (hasReadySceneVideo && sceneVideoEl) {
+      ctx.beginPath();
+      ctx.roundRect(dx, dy, dw, dh, 8);
+      ctx.clip();
+      ctx.drawImage(sceneVideoEl, dx, dy, dw, dh);
+    } else if (uploadedImg) {
+      const imageToDraw =
+        isDarkBoard(boardTheme) && scene.customImageDataUrl
+          ? getChalkboardPreparedImage(scene.customImageDataUrl, uploadedImg)
+          : uploadedImg;
+      ctx.drawImage(imageToDraw, dx, dy, dw, dh);
+    }
     ctx.restore();
   }
 
-  // Per-scene external picture / screenshot overlay (demonstrate left, right, top, bottom, or center)
+  // Per-scene external picture / screenshot / video overlay with full custom editing
   if (scene.overlayImage?.dataUrl) {
     const ov = scene.overlayImage;
+    const ovVideoEl =
+      ov.mediaType === 'video' && ov.videoId
+        ? extras?.sceneVideos?.get(ov.videoId) ?? null
+        : null;
+    const hasOvVideo = Boolean(ovVideoEl && ovVideoEl.readyState >= 2 && ovVideoEl.videoWidth > 0);
     const ovImg = getLoadedImage(ov.dataUrl);
-    if (ovImg && ovImg.naturalWidth > 0) {
+    const hasOvImage = Boolean(ovImg && ovImg.naturalWidth > 0);
+    if (hasOvVideo || hasOvImage) {
       let revealT = 1;
-      if (ov.timing === 'start') {
+      if (ov.animate === 'none') {
+        revealT =
+          ov.timing === 'start'
+            ? rawProgress >= 0
+              ? 1
+              : 0
+            : ov.timing === 'mid'
+              ? rawProgress >= 0.36
+                ? 1
+                : 0
+              : drawProgress >= 0.78
+                ? 1
+                : 0;
+      } else if (ov.timing === 'start') {
         revealT = Math.max(0, Math.min(1, rawProgress / 0.14));
       } else if (ov.timing === 'mid') {
         revealT = Math.max(0, Math.min(1, (rawProgress - 0.36) / 0.16));
       } else {
         revealT = Math.max(0, Math.min(1, (drawProgress - 0.78) / 0.16));
       }
+
       if (revealT > 0.01) {
         const ease = revealT * revealT * (3 - 2 * revealT);
-        const popScale = 0.92 + ease * 0.08;
+        const animMode = ov.animate ?? 'pop';
+        const popScale = animMode === 'pop' ? 0.9 + ease * 0.1 : 1;
         const sizeMap = {
           sm: { maxW: 205, maxH: 138 },
           md: { maxW: 288, maxH: 194 },
           lg: { maxW: 392, maxH: 256 },
         };
-        const box = sizeMap[ov.size ?? 'md'];
+        const baseScale =
+          ov.customScale ??
+          (ov.size === 'sm' ? 0.72 : ov.size === 'lg' ? 1.32 : 1);
+        const box = {
+          maxW: sizeMap.md.maxW * Math.max(0.35, Math.min(1.85, baseScale)),
+          maxH: sizeMap.md.maxH * Math.max(0.35, Math.min(1.85, baseScale)),
+        };
         const headerH = ov.frame === 'window' ? 18 : 0;
         const pad = ov.frame === 'card' ? 6 : ov.frame === 'window' ? 3 : 0;
-        const imgAspect = ovImg.naturalWidth / Math.max(1, ovImg.naturalHeight);
+        const srcW = hasOvVideo && ovVideoEl ? ovVideoEl.videoWidth : ovImg!.naturalWidth;
+        const srcH = hasOvVideo && ovVideoEl ? ovVideoEl.videoHeight : ovImg!.naturalHeight;
+        const mediaAspect = srcW / Math.max(1, srcH);
         let dw = box.maxW;
-        let dh = dw / imgAspect;
+        let dh = dw / mediaAspect;
         if (dh > box.maxH) {
           dh = box.maxH;
-          dw = dh * imgAspect;
+          dw = dh * mediaAspect;
         }
         const totalW = dw + pad * 2;
         const totalH = dh + pad * 2 + headerH;
 
         let cx = 400;
         let cy = 216;
-        if (ov.position === 'left') {
+        if (typeof ov.customX === 'number' && typeof ov.customY === 'number') {
+          cx = ov.customX * 800;
+          cy = ov.customY * 450;
+        } else if (ov.position === 'left') {
           cx = 40 + totalW / 2;
           cy = 216;
         } else if (ov.position === 'right') {
@@ -1195,10 +1246,29 @@ export function renderWhiteboardFrame(
         }
 
         const isDark = isDarkBoard(boardTheme);
-        const targetOpacity = Math.max(0.35, Math.min(1, ov.opacity ?? 1));
+        const targetOpacity = Math.max(0.25, Math.min(1, ov.opacity ?? 1));
+        const rotRad = ((ov.rotateDeg ?? 0) * Math.PI) / 180;
+        const radius =
+          typeof ov.borderRadius === 'number'
+            ? Math.max(0, Math.min(36, ov.borderRadius))
+            : ov.frame === 'border'
+              ? 4
+              : 10;
+        const borderW =
+          typeof ov.borderWidth === 'number'
+            ? ov.borderWidth
+            : ov.frame === 'none'
+              ? 0
+              : ov.frame === 'border'
+                ? 2.5
+                : 1.5;
+        const borderCol =
+          ov.borderColor || (isDark ? 'rgba(244,244,240,0.35)' : 'rgba(24,24,27,0.22)');
+        const showShadow = ov.shadow !== false;
 
         ctx.save();
         ctx.translate(cx, cy);
+        ctx.rotate(rotRad);
         ctx.scale(popScale, popScale);
         ctx.globalAlpha = ease * targetOpacity;
         ctx.imageSmoothingEnabled = true;
@@ -1206,30 +1276,38 @@ export function renderWhiteboardFrame(
 
         const x0 = -totalW / 2;
         const y0 = -totalH / 2;
-        const radius = ov.frame === 'border' ? 4 : 10;
 
-        // Soft grounding drop shadow
-        ctx.save();
-        ctx.fillStyle = isDark ? 'rgba(0,0,0,0.42)' : 'rgba(15,23,42,0.16)';
-        ctx.beginPath();
-        ctx.roundRect(x0 + 3, y0 + 5, totalW, totalH, radius);
-        ctx.fill();
-        ctx.restore();
+        // Optional grounding drop shadow
+        if (showShadow) {
+          ctx.save();
+          ctx.fillStyle = isDark ? 'rgba(0,0,0,0.42)' : 'rgba(15,23,42,0.16)';
+          ctx.beginPath();
+          ctx.roundRect(x0 + 3, y0 + 5, totalW, totalH, radius);
+          ctx.fill();
+          ctx.restore();
+        }
 
         // Outer frame surface
-        ctx.fillStyle = isDark ? '#18221D' : '#FFFFFF';
-        ctx.strokeStyle = isDark ? 'rgba(244,244,240,0.35)' : 'rgba(24,24,27,0.22)';
-        ctx.lineWidth = ov.frame === 'border' ? 2.5 : 1.5;
-        ctx.beginPath();
-        ctx.roundRect(x0, y0, totalW, totalH, radius);
-        ctx.fill();
-        ctx.stroke();
+        if (ov.frame !== 'none') {
+          ctx.fillStyle = isDark ? '#18221D' : '#FFFFFF';
+          ctx.beginPath();
+          ctx.roundRect(x0, y0, totalW, totalH, radius);
+          ctx.fill();
+        }
+        if (borderW > 0) {
+          ctx.strokeStyle = borderCol;
+          ctx.lineWidth = borderW;
+          ctx.beginPath();
+          ctx.roundRect(x0, y0, totalW, totalH, radius);
+          ctx.stroke();
+        }
 
-        // Optional window header bar with 3 subtle dots (great for screenshots)
+        // Optional window header bar with 3 subtle dots
         if (ov.frame === 'window') {
+          const topR = Math.max(0, radius - 1);
           ctx.fillStyle = isDark ? '#24332B' : '#F4F4F5';
           ctx.beginPath();
-          ctx.roundRect(x0 + 1, y0 + 1, totalW - 2, headerH, [9, 9, 0, 0]);
+          ctx.roundRect(x0 + 1, y0 + 1, totalW - 2, headerH, [topR, topR, 0, 0]);
           ctx.fill();
           const dotCols = ['#EF4444', '#F59E0B', '#22C55E'];
           dotCols.forEach((col, di) => {
@@ -1240,15 +1318,29 @@ export function renderWhiteboardFrame(
           });
         }
 
-        // Clipped screenshot / picture image
+        // Clipped screenshot / picture / video media with crop zoom, flip, brightness & contrast
         const ix = x0 + pad;
         const iy = y0 + pad + headerH;
-        const imgRadius = ov.frame === 'border' ? 3 : ov.frame === 'window' ? 5 : 6;
+        const imgRadius =
+          ov.frame === 'none' ? radius : Math.max(0, radius - Math.max(2, pad * 0.6));
+        const cropZoom = Math.max(1, Math.min(2.4, ov.cropZoom ?? 1));
+        const bri = 100 + (ov.brightness ?? 0);
+        const con = 100 + (ov.contrast ?? 0);
+
         ctx.save();
         ctx.beginPath();
         ctx.roundRect(ix, iy, dw, dh, imgRadius);
         ctx.clip();
-        ctx.drawImage(ovImg, ix, iy, dw, dh);
+        if (bri !== 100 || con !== 100) {
+          ctx.filter = `brightness(${bri}%) contrast(${con}%)`;
+        }
+        ctx.translate(ix + dw / 2, iy + dh / 2);
+        ctx.scale((ov.flipX ? -1 : 1) * cropZoom, cropZoom);
+        if (hasOvVideo && ovVideoEl) {
+          ctx.drawImage(ovVideoEl, -dw / 2, -dh / 2, dw, dh);
+        } else if (ovImg) {
+          ctx.drawImage(ovImg, -dw / 2, -dh / 2, dw, dh);
+        }
         ctx.restore();
 
         ctx.restore();

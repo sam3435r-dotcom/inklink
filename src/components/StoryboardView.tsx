@@ -5,6 +5,7 @@ import {
   BookmarkPlus,
   ChevronDown,
   ChevronRight,
+  Film,
   GripVertical,
   ImagePlus,
   Layers,
@@ -31,11 +32,19 @@ import {
 import { formatTime, getTotalDuration } from '../lib/audio';
 import { traceImageDataUrlToDoodle, type TraceDetail } from '../lib/imageToSketch';
 import { composeSketchFromDescription } from '../lib/sketchComposer';
-import { makeId } from '../lib/storage';
+import {
+  deleteSceneMediaBlob,
+  loadSceneMediaBlob,
+  makeId,
+  saveSceneMediaBlob,
+} from '../lib/storage';
+import { captureVideoBlobPoster } from '../lib/sceneVideoPool';
 import { DoodleSvg } from './DoodleSvg';
 import { SketchLibraryModal } from './SketchLibraryModal';
 import { FreehandPadModal } from './FreehandPadModal';
 import { PhotoEditModal } from './PhotoEditModal';
+import { SceneVideoModal } from './SceneVideoModal';
+import { OverlayEditorModal } from './OverlayEditorModal';
 import { HelpTip } from './HelpTip';
 
 interface StoryboardViewProps {
@@ -69,14 +78,27 @@ export function StoryboardView({
   const [autoDraw, setAutoDraw] = useState(true);
   const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({});
   const [editPhotoSceneId, setEditPhotoSceneId] = useState<string | null>(null);
+  const [editOverlaySceneId, setEditOverlaySceneId] = useState<string | null>(null);
+  const [pendingVideo, setPendingVideo] = useState<{
+    sceneId: string;
+    blob: Blob;
+    fileName: string;
+    mediaId: string;
+  } | null>(null);
   const uploadTargetRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const sceneVideoTargetRef = useRef<string | null>(null);
+  const sceneVideoInputRef = useRef<HTMLInputElement>(null);
   const overlayTargetRef = useRef<string | null>(null);
   const overlayFileInputRef = useRef<HTMLInputElement>(null);
   const autoDrawTimersRef = useRef<Record<string, number>>({});
 
   const drawScene = project.scenes.find((s) => s.id === drawSceneId);
   const editPhotoScene = project.scenes.find((s) => s.id === editPhotoSceneId);
+  const editOverlayScene = project.scenes.find((s) => s.id === editOverlaySceneId);
+  const pendingVideoScene = pendingVideo
+    ? project.scenes.find((s) => s.id === pendingVideo.sceneId)
+    : undefined;
 
   const totalSec = getTotalDuration(project.scenes, project.voiceover?.duration);
   const wordCount = project.scenes.reduce(
@@ -309,28 +331,110 @@ export function StoryboardView({
     reader.readAsDataURL(file);
   };
 
+  const handleUploadSceneVideoClick = (sceneId: string) => {
+    sceneVideoTargetRef.current = sceneId;
+    sceneVideoInputRef.current?.click();
+  };
+
+  const handleSceneVideoSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetId = sceneVideoTargetRef.current;
+    e.target.value = '';
+    if (!file || !targetId) return;
+    if (file.size > 40 * 1024 * 1024) {
+      setErrorMsg('Please choose a video clip under 40 MB.');
+      return;
+    }
+    setErrorMsg('');
+    setPendingVideo({
+      sceneId: targetId,
+      blob: file,
+      fileName: file.name,
+      mediaId: makeId('svid'),
+    });
+  };
+
+  const handleReopenSceneVideoPicker = async (scene: Scene) => {
+    if (!scene.customVideo) return;
+    const blob = await loadSceneMediaBlob(scene.customVideo.id);
+    if (!blob) {
+      setErrorMsg('Saved video file was not found in browser storage. Please upload it again.');
+      return;
+    }
+    setPendingVideo({
+      sceneId: scene.id,
+      blob,
+      fileName: scene.customVideo.fileName,
+      mediaId: scene.customVideo.id,
+    });
+  };
+
   const handleUploadOverlayClick = (sceneId: string) => {
     overlayTargetRef.current = sceneId;
     overlayFileInputRef.current?.click();
   };
 
-  const handleOverlaySelected = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleOverlaySelected = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     const targetId = overlayTargetRef.current;
     e.target.value = '';
     if (!file || !targetId) return;
-    if (file.size > 6 * 1024 * 1024) {
+    const isVideo = file.type.startsWith('video/');
+    if (!isVideo && file.size > 6 * 1024 * 1024) {
       setErrorMsg('Please choose an overlay screenshot or picture under 6 MB.');
       return;
     }
+    if (isVideo && file.size > 40 * 1024 * 1024) {
+      setErrorMsg('Please choose an overlay video under 40 MB.');
+      return;
+    }
     const existing = project.scenes.find((s) => s.id === targetId)?.overlayImage;
+    setErrorMsg('');
+
+    if (isVideo) {
+      const poster = await captureVideoBlobPoster(file, 0.15);
+      if (!poster) {
+        setErrorMsg('Could not read a preview frame from this overlay video.');
+        return;
+      }
+      if (existing?.videoId) {
+        void deleteSceneMediaBlob(existing.videoId);
+      }
+      const videoId = makeId('ovid');
+      await saveSceneMediaBlob(videoId, file);
+      updateScene(targetId, {
+        overlayImage: {
+          ...existing,
+          dataUrl: poster.dataUrl,
+          mediaType: 'video',
+          videoId,
+          videoFileName: file.name,
+          videoDuration: poster.duration,
+          videoLoop: true,
+          position: existing?.position ?? 'right',
+          size: existing?.size ?? 'md',
+          timing: existing?.timing ?? 'mid',
+          frame: existing?.frame ?? 'window',
+          opacity: existing?.opacity ?? 1,
+        },
+      });
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result !== 'string') return;
-      setErrorMsg('');
+      if (existing?.videoId) {
+        void deleteSceneMediaBlob(existing.videoId);
+      }
       updateScene(targetId, {
         overlayImage: {
+          ...existing,
           dataUrl: reader.result,
+          mediaType: 'image',
+          videoId: undefined,
+          videoFileName: undefined,
+          videoDuration: undefined,
           position: existing?.position ?? 'right',
           size: existing?.size ?? 'md',
           timing: existing?.timing ?? 'mid',
@@ -352,10 +456,17 @@ export function StoryboardView({
         className="hidden"
       />
       <input
+        ref={sceneVideoInputRef}
+        type="file"
+        accept="video/mp4,video/webm,video/quicktime"
+        onChange={handleSceneVideoSelected}
+        className="hidden"
+      />
+      <input
         ref={overlayFileInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif"
-        onChange={handleOverlaySelected}
+        accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+        onChange={(e) => void handleOverlaySelected(e)}
         className="hidden"
       />
 
@@ -554,29 +665,64 @@ export function StoryboardView({
                     />
                     {scene.overlayImage && (
                       <div
-                        className={`pointer-events-none absolute z-10 overflow-hidden rounded border border-zinc-300/90 bg-white shadow-sm ${
-                          scene.overlayImage.position === 'left'
-                            ? 'left-2 top-1/2 -translate-y-1/2'
-                            : scene.overlayImage.position === 'right'
-                              ? 'right-2 top-1/2 -translate-y-1/2'
+                        className="pointer-events-none absolute z-10 overflow-hidden bg-white"
+                        style={{
+                          left:
+                            typeof scene.overlayImage.customX === 'number'
+                              ? `${scene.overlayImage.customX * 100}%`
+                              : scene.overlayImage.position === 'left'
+                                ? '24%'
+                                : scene.overlayImage.position === 'right'
+                                  ? '76%'
+                                  : '50%',
+                          top:
+                            typeof scene.overlayImage.customY === 'number'
+                              ? `${scene.overlayImage.customY * 100}%`
                               : scene.overlayImage.position === 'top'
-                                ? 'top-3 left-1/2 -translate-x-1/2'
+                                ? '28%'
                                 : scene.overlayImage.position === 'bottom'
-                                  ? 'bottom-3 left-1/2 -translate-x-1/2'
-                                  : 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2'
-                        } ${
-                          scene.overlayImage.size === 'sm'
-                            ? 'max-h-[34%] max-w-[28%]'
-                            : scene.overlayImage.size === 'lg'
-                              ? 'max-h-[58%] max-w-[50%]'
-                              : 'max-h-[46%] max-w-[38%]'
-                        }`}
-                        style={{ opacity: scene.overlayImage.opacity ?? 1 }}
+                                  ? '68%'
+                                  : '48%',
+                          width: `${Math.min(
+                            72,
+                            Math.max(
+                              16,
+                              36 *
+                                (scene.overlayImage.customScale ??
+                                  (scene.overlayImage.size === 'sm'
+                                    ? 0.72
+                                    : scene.overlayImage.size === 'lg'
+                                      ? 1.32
+                                      : 1))
+                            )
+                          )}%`,
+                          transform: `translate(-50%, -50%) rotate(${scene.overlayImage.rotateDeg ?? 0}deg)`,
+                          opacity: scene.overlayImage.opacity ?? 1,
+                          borderRadius: `${scene.overlayImage.borderRadius ?? 8}px`,
+                          border:
+                            (scene.overlayImage.borderWidth ??
+                              (scene.overlayImage.frame === 'none' ? 0 : 1.5)) > 0
+                              ? `${scene.overlayImage.borderWidth ?? 1.5}px solid ${
+                                  scene.overlayImage.borderColor || 'rgba(24,24,27,0.22)'
+                                }`
+                              : 'none',
+                          boxShadow:
+                            scene.overlayImage.shadow === false
+                              ? 'none'
+                              : '0 4px 12px rgba(15,23,42,0.18)',
+                        }}
                       >
                         <img
                           src={scene.overlayImage.dataUrl}
                           alt="Overlay preview"
                           className="block h-full w-full object-contain"
+                          style={{
+                            transform: `scale(${
+                              (scene.overlayImage.flipX ? -1 : 1) *
+                              (scene.overlayImage.cropZoom ?? 1)
+                            }, ${scene.overlayImage.cropZoom ?? 1})`,
+                            filter: `brightness(${100 + (scene.overlayImage.brightness ?? 0)}%) contrast(${100 + (scene.overlayImage.contrast ?? 0)}%)`,
+                          }}
                         />
                       </div>
                     )}
@@ -614,20 +760,37 @@ export function StoryboardView({
                       title="Upload a photo or drawing to trace into whiteboard ink strokes"
                     >
                       <ImagePlus className="h-3.5 w-3.5" />
-                      Upload
+                      Photo
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleUploadOverlayClick(scene.id)}
+                      onClick={() => handleUploadSceneVideoClick(scene.id)}
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        scene.customVideo
+                          ? 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                          : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+                      }`}
+                      title="Upload a video clip: sketches a chosen frame first, then blends into the playing video"
+                    >
+                      <Film className="h-3.5 w-3.5" />
+                      {scene.customVideo ? 'Video ✓' : 'Video'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        scene.overlayImage
+                          ? setEditOverlaySceneId(scene.id)
+                          : handleUploadOverlayClick(scene.id)
+                      }
                       className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                         scene.overlayImage
                           ? 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
                           : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
                       }`}
-                      title="Add a second picture or screenshot that blends in left, right, top, bottom, or center on this scene"
+                      title="Add or edit a photo or video overlay positioned anywhere on this scene"
                     >
                       <Layers className="h-3.5 w-3.5" />
-                      {scene.overlayImage ? 'Overlay ✓' : '+ Overlay'}
+                      {scene.overlayImage ? 'Edit Overlay' : '+ Overlay'}
                     </button>
                     <button
                       type="button"
@@ -686,21 +849,59 @@ export function StoryboardView({
                             }
                             className="h-3 w-3 rounded border-zinc-300 text-blue-700 focus:ring-blue-600"
                           />
-                          Blend photo
+                          {scene.customVideo ? 'Blend video' : 'Blend photo'}
                         </label>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            if (scene.customVideo?.id) {
+                              void deleteSceneMediaBlob(scene.customVideo.id);
+                            }
                             updateScene(scene.id, {
                               customImageDataUrl: undefined,
                               customImageBlend: false,
                               customImageTraceDetail: undefined,
-                            })
-                          }
+                              customVideo: undefined,
+                            });
+                          }}
                           className="text-zinc-400 hover:text-red-600"
-                          title="Keep traced drawing strokes and drop original photo file"
+                          title="Keep traced drawing strokes and drop original media file"
                         >
                           Done
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {scene.customVideo && (
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-2.5 py-2 text-[11px]">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-indigo-900">
+                        <Film className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{scene.customVideo.fileName}</span>
+                        <span className="font-mono text-[10px] text-indigo-600/80 tabular-nums">
+                          @ {formatTime(scene.customVideo.frameTime)}
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleReopenSceneVideoPicker(scene)}
+                          className="rounded bg-white px-1.5 py-0.5 font-medium text-zinc-700 hover:bg-zinc-100"
+                        >
+                          Pick frame
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (scene.customVideo?.id) {
+                              void deleteSceneMediaBlob(scene.customVideo.id);
+                            }
+                            updateScene(scene.id, { customVideo: undefined });
+                          }}
+                          className="text-zinc-400 hover:text-red-600"
+                          title="Detach video (keeps traced sketch)"
+                        >
+                          Remove
                         </button>
                       </div>
                     </div>
@@ -711,13 +912,23 @@ export function StoryboardView({
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1 font-medium text-blue-900">
                           <Layers className="h-3 w-3" />
-                          Overlay Pic / Screenshot
+                          {scene.overlayImage.mediaType === 'video'
+                            ? 'Overlay Video'
+                            : 'Overlay Pic / Screenshot'}
                           <HelpTip
-                            label="Overlay Pic / Screenshot"
-                            text="Places a second picture or screenshot on top of this same scene—great when a character is pointing at or explaining something."
+                            label="Overlay Pic / Video"
+                            text="Click Edit to drag anywhere on the board, resize, rotate, flip, crop zoom, round corners, style borders, or swap between photo and video."
                           />
                         </span>
                         <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditOverlaySceneId(scene.id)}
+                            className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-0.5 font-medium text-white hover:bg-blue-800"
+                          >
+                            <SlidersHorizontal className="h-3 w-3" />
+                            Edit
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleUploadOverlayClick(scene.id)}
@@ -727,9 +938,14 @@ export function StoryboardView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => updateScene(scene.id, { overlayImage: undefined })}
+                            onClick={() => {
+                              if (scene.overlayImage?.videoId) {
+                                void deleteSceneMediaBlob(scene.overlayImage.videoId);
+                              }
+                              updateScene(scene.id, { overlayImage: undefined });
+                            }}
                             className="text-zinc-400 hover:text-red-600"
-                            title="Remove overlay picture"
+                            title="Remove overlay"
                           >
                             Remove
                           </button>
@@ -745,11 +961,17 @@ export function StoryboardView({
                               type="button"
                               onClick={() =>
                                 updateScene(scene.id, {
-                                  overlayImage: { ...scene.overlayImage!, position: pos },
+                                  overlayImage: {
+                                    ...scene.overlayImage!,
+                                    position: pos,
+                                    customX: undefined,
+                                    customY: undefined,
+                                  },
                                 })
                               }
                               className={`rounded px-1.5 py-0.5 capitalize transition-colors ${
-                                scene.overlayImage!.position === pos
+                                scene.overlayImage!.position === pos &&
+                                scene.overlayImage!.customX === undefined
                                   ? 'bg-blue-700 font-medium text-white'
                                   : 'bg-white text-zinc-600 hover:bg-zinc-100'
                               }`}
@@ -775,11 +997,16 @@ export function StoryboardView({
                               type="button"
                               onClick={() =>
                                 updateScene(scene.id, {
-                                  overlayImage: { ...scene.overlayImage!, size: sz.id },
+                                  overlayImage: {
+                                    ...scene.overlayImage!,
+                                    size: sz.id,
+                                    customScale: undefined,
+                                  },
                                 })
                               }
                               className={`rounded px-1.5 py-0.5 font-mono transition-colors ${
-                                scene.overlayImage!.size === sz.id
+                                scene.overlayImage!.size === sz.id &&
+                                scene.overlayImage!.customScale === undefined
                                   ? 'bg-zinc-900 font-medium text-white'
                                   : 'bg-white text-zinc-600 hover:bg-zinc-100'
                               }`}
@@ -1053,6 +1280,92 @@ export function StoryboardView({
               ...(traced.elements.length > 0 ? { doodle: traced } : {}),
             });
             setEditPhotoSceneId(null);
+          }}
+        />
+      )}
+
+      {pendingVideo && pendingVideoScene && (
+        <SceneVideoModal
+          open={true}
+          sceneTitle={pendingVideoScene.title}
+          videoBlob={pendingVideo.blob}
+          fileName={pendingVideo.fileName}
+          initialFrameTime={
+            pendingVideoScene.customVideo?.id === pendingVideo.mediaId
+              ? pendingVideoScene.customVideo.frameTime
+              : 0
+          }
+          initialTrimStart={
+            pendingVideoScene.customVideo?.id === pendingVideo.mediaId
+              ? pendingVideoScene.customVideo.trimStart
+              : 0
+          }
+          initialLoop={pendingVideoScene.customVideo?.loop ?? true}
+          initialMuted={pendingVideoScene.customVideo?.muted ?? true}
+          initialDetail={pendingVideoScene.customImageTraceDetail ?? 'detailed'}
+          onCancel={() => setPendingVideo(null)}
+          onConfirm={async ({
+            frameDataUrl,
+            duration,
+            frameTime,
+            trimStart,
+            loop,
+            muted,
+            detail,
+          }) => {
+            const prevVideoId = pendingVideoScene.customVideo?.id;
+            if (prevVideoId && prevVideoId !== pendingVideo.mediaId) {
+              void deleteSceneMediaBlob(prevVideoId);
+            }
+            await saveSceneMediaBlob(pendingVideo.mediaId, pendingVideo.blob);
+            const traced = await traceImageDataUrlToDoodle(frameDataUrl, detail);
+            updateScene(pendingVideoScene.id, {
+              customImageDataUrl: frameDataUrl,
+              customImageTraceDetail: detail,
+              customImageBlend: true,
+              customVideo: {
+                id: pendingVideo.mediaId,
+                fileName: pendingVideo.fileName,
+                mimeType: pendingVideo.blob.type || 'video/mp4',
+                duration,
+                frameTime,
+                trimStart,
+                loop,
+                muted,
+                volume: 0.7,
+              },
+              ...(traced.elements.length > 0 ? { doodle: traced } : {}),
+            });
+            setExpandedDescIds((prev) => {
+              const copy = { ...prev };
+              delete copy[pendingVideoScene.id];
+              return copy;
+            });
+            setPendingVideo(null);
+          }}
+        />
+      )}
+
+      {editOverlayScene?.overlayImage && (
+        <OverlayEditorModal
+          open={true}
+          scene={editOverlayScene}
+          settings={project.settings}
+          overlay={editOverlayScene.overlayImage}
+          onClose={() => setEditOverlaySceneId(null)}
+          onSave={(nextOverlay) => {
+            updateScene(editOverlayScene.id, { overlayImage: nextOverlay });
+            setEditOverlaySceneId(null);
+          }}
+          onRemove={() => {
+            if (editOverlayScene.overlayImage?.videoId) {
+              void deleteSceneMediaBlob(editOverlayScene.overlayImage.videoId);
+            }
+            updateScene(editOverlayScene.id, { overlayImage: undefined });
+            setEditOverlaySceneId(null);
+          }}
+          onReplaceFile={() => {
+            handleUploadOverlayClick(editOverlayScene.id);
           }}
         />
       )}

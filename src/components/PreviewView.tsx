@@ -25,6 +25,12 @@ import {
   getCanvasDimensions,
   getTotalDuration,
 } from '../lib/audio';
+import {
+  disposeProjectSceneVideos,
+  extractVideoElementsMap,
+  loadProjectSceneVideos,
+  type LoadedSceneVideoEntry,
+} from '../lib/sceneVideoPool';
 import { isDarkBoard, renderWhiteboardFrame } from '../lib/whiteboardRenderer';
 import { HelpTip } from './HelpTip';
 import { ThumbnailMakerModal } from './ThumbnailMakerModal';
@@ -83,6 +89,7 @@ export function PreviewView({
   onUpdateSettings,
 }: PreviewViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const sceneVideosRef = useRef<Map<string, LoadedSceneVideoEntry>>(new Map());
   const [thumbOpen, setThumbOpen] = useState(false);
   const totalSec = getTotalDuration(project.scenes, project.voiceover?.duration);
   const activeIdx = getActiveSceneIndex(project.scenes, currentTime);
@@ -91,17 +98,81 @@ export function PreviewView({
   const aspectRatio: AspectRatio = settings.aspectRatio ?? '16:9';
   const canvasDims = getCanvasDimensions(aspectRatio, '720p');
 
+  const sceneVideoIdsKey = project.scenes
+    .map((s) => `${s.customVideo?.id ?? ''}:${s.overlayImage?.videoId ?? ''}`)
+    .join('|');
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const loaded = await loadProjectSceneVideos(project.scenes);
+      if (cancelled) {
+        disposeProjectSceneVideos(loaded);
+        return;
+      }
+      disposeProjectSceneVideos(sceneVideosRef.current);
+      sceneVideosRef.current = loaded;
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id, sceneVideoIdsKey]);
+
+  useEffect(() => {
+    return () => {
+      disposeProjectSceneVideos(sceneVideosRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    // Sync active scene video & overlay video elements to current playhead
+    const active = project.scenes[activeIdx];
+    const map = sceneVideosRef.current;
+    map.forEach((entry, mediaId) => {
+      const v = entry.videoEl;
+      const isSceneVid = active?.customVideo?.id === mediaId;
+      const isOvVid =
+        active?.overlayImage?.mediaType === 'video' && active.overlayImage.videoId === mediaId;
+      if (!active || (!isSceneVid && !isOvVid)) {
+        if (!v.paused) v.pause();
+        return;
+      }
+      const elapsed = Math.max(0, currentTime - active.startTime);
+      const dur = Math.max(0.2, v.duration || active.customVideo?.duration || active.overlayImage?.videoDuration || 5);
+      const trim = isSceneVid ? active.customVideo?.trimStart ?? 0 : 0;
+      const loop = isSceneVid
+        ? active.customVideo?.loop !== false
+        : active.overlayImage?.videoLoop !== false;
+      const target = loop ? (trim + elapsed) % dur : Math.min(dur - 0.02, trim + elapsed);
+      v.loop = loop;
+      v.playbackRate = playbackRate;
+      v.muted = isMuted || (isSceneVid ? active.customVideo?.muted !== false : true);
+      if (Math.abs(v.currentTime - target) > (isPlaying ? 0.35 : 0.08)) {
+        try {
+          v.currentTime = Math.max(0, target);
+        } catch {
+          // ignore if video not seekable yet
+        }
+      }
+      if (isPlaying && v.paused) {
+        void v.play().catch(() => {});
+      } else if (!isPlaying && !v.paused) {
+        v.pause();
+      }
+    });
+
     const render = () => {
       renderWhiteboardFrame(ctx, canvas.width, canvas.height, project.scenes, currentTime, settings, {
         voiceover: project.voiceover,
         clipVideoEl: clipVideoRef.current,
         clipMeta: project.videoClip,
+        sceneVideos: extractVideoElementsMap(sceneVideosRef.current),
       });
     };
 
@@ -110,7 +181,18 @@ export function PreviewView({
     if ('fonts' in document) {
       void document.fonts.ready.then(render);
     }
-  }, [project.scenes, project.voiceover, project.videoClip, currentTime, settings, clipVideoRef]);
+  }, [
+    project.scenes,
+    project.voiceover,
+    project.videoClip,
+    currentTime,
+    settings,
+    clipVideoRef,
+    activeIdx,
+    isPlaying,
+    isMuted,
+    playbackRate,
+  ]);
 
   const handleBoardTheme = (theme: BoardTheme) => {
     const dark = isDarkBoard(theme);

@@ -119,16 +119,63 @@ export type AspectRatio = '16:9' | '9:16' | '1:1';
 export type OverlayPosition = 'left' | 'right' | 'top' | 'bottom' | 'center';
 export type OverlaySize = 'sm' | 'md' | 'lg';
 export type OverlayTiming = 'start' | 'mid' | 'after-draw';
-export type OverlayFrame = 'card' | 'border' | 'window';
+export type OverlayFrame = 'card' | 'border' | 'window' | 'none';
+export type OverlayAnimate = 'pop' | 'fade' | 'none';
 
 export interface SceneOverlayImage {
+  /** Image dataUrl, or captured preview poster frame when mediaType === 'video' */
   dataUrl: string;
+  mediaType?: 'image' | 'video';
+  videoId?: string;
+  videoFileName?: string;
+  videoDuration?: number;
+  videoLoop?: boolean;
   position: OverlayPosition;
   size: OverlaySize;
   timing: OverlayTiming;
   frame: OverlayFrame;
-  /** 0.35 to 1.0 — controls how solidly the screenshot blends into the scene */
+  /** 0.25 to 1.0 — controls how solidly the overlay blends into the scene */
   opacity?: number;
+  /** Normalized 0..1 free-dragged center coordinates inside the 800x450 stage */
+  customX?: number;
+  customY?: number;
+  /** Custom scale multiplier (0.35..1.85); when set, overrides preset size */
+  customScale?: number;
+  /** Rotation in degrees (-45..45) */
+  rotateDeg?: number;
+  /** Mirror overlay horizontally */
+  flipX?: boolean;
+  /** Corner roundness in stage px (0..36) */
+  borderRadius?: number;
+  /** Show soft grounding shadow */
+  shadow?: boolean;
+  /** Custom border color hex */
+  borderColor?: string;
+  /** Border thickness in stage px (0..8) */
+  borderWidth?: number;
+  /** Inside-frame crop zoom (1.0..2.4) */
+  cropZoom?: number;
+  /** Brightness offset (-35..40) */
+  brightness?: number;
+  /** Contrast offset (-30..50) */
+  contrast?: number;
+  /** Entrance animation */
+  animate?: OverlayAnimate;
+}
+
+export interface SceneCustomVideoMeta {
+  /** Unique ID matching IndexedDB blob key */
+  id: string;
+  fileName: string;
+  mimeType: string;
+  duration: number;
+  /** Timestamp (sec) captured as the traced sketch frame */
+  frameTime: number;
+  /** Start offset (sec) when playing after blend */
+  trimStart: number;
+  loop: boolean;
+  muted: boolean;
+  volume: number;
 }
 
 export interface Scene {
@@ -143,6 +190,7 @@ export interface Scene {
   customImageDataUrl?: string;
   customImageBlend?: boolean;
   customImageTraceDetail?: 'light' | 'balanced' | 'detailed';
+  customVideo?: SceneCustomVideoMeta;
   overlayImage?: SceneOverlayImage;
   transition?: SceneTransition;
   cameraMotion?: CameraMotion;

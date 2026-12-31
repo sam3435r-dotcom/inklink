@@ -2,10 +2,16 @@ import { type ProjectSettings, type VideoProject } from '../types';
 import {
   formatSrtTime,
   formatTime,
+  getActiveSceneIndex,
   getClipSourceTime,
   getMusicGainAtTime,
   getTotalDuration,
 } from './audio';
+import {
+  disposeProjectSceneVideos,
+  extractVideoElementsMap,
+  loadProjectSceneVideos,
+} from './sceneVideoPool';
 import { scheduleProjectSfx } from './sfxEngine';
 import { renderWhiteboardFrame } from './whiteboardRenderer';
 
@@ -189,6 +195,10 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
   let stopSfx: (() => void) | null = null;
   let audioDest: MediaStreamAudioDestinationNode | null = null;
 
+  // Load any per-scene uploaded videos & overlay videos from IndexedDB so they play inside the exported video
+  const sceneVideoPool = await loadProjectSceneVideos(project.scenes);
+  const sceneVideoEls = extractVideoElementsMap(sceneVideoPool);
+
   if (useClip && clipBlob && clipMeta) {
     clipUrl = URL.createObjectURL(clipBlob);
     clipVideoEl = document.createElement('video');
@@ -279,6 +289,7 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
     voiceover: project.voiceover,
     clipVideoEl,
     clipMeta,
+    sceneVideos: sceneVideoEls,
   });
 
   return new Promise<string>((resolve, reject) => {
@@ -307,6 +318,7 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
         stopSfx();
         stopSfx = null;
       }
+      disposeProjectSceneVideos(sceneVideoPool);
       if (audioCtx) void audioCtx.close();
       combinedStream.getTracks().forEach((t) => t.stop());
     };
@@ -395,10 +407,49 @@ export async function exportWhiteboardWebm(opts: VideoExportOptions): Promise<st
         }
       }
 
+      // Sync active scene uploaded video & video overlay with export playhead
+      const activeSceneForVid = project.scenes[getActiveSceneIndex(project.scenes, clamped)];
+      sceneVideoPool.forEach((entry, mediaId) => {
+        const v = entry.videoEl;
+        const isSceneVid = activeSceneForVid?.customVideo?.id === mediaId;
+        const isOvVid =
+          activeSceneForVid?.overlayImage?.mediaType === 'video' &&
+          activeSceneForVid.overlayImage.videoId === mediaId;
+        if (!activeSceneForVid || (!isSceneVid && !isOvVid)) {
+          if (!v.paused) v.pause();
+          return;
+        }
+        const elapsedInScene = Math.max(0, clamped - activeSceneForVid.startTime);
+        const dur = Math.max(
+          0.2,
+          v.duration ||
+            activeSceneForVid.customVideo?.duration ||
+            activeSceneForVid.overlayImage?.videoDuration ||
+            5
+        );
+        const trim = isSceneVid ? activeSceneForVid.customVideo?.trimStart ?? 0 : 0;
+        const loop = isSceneVid
+          ? activeSceneForVid.customVideo?.loop !== false
+          : activeSceneForVid.overlayImage?.videoLoop !== false;
+        const target = loop ? (trim + elapsedInScene) % dur : Math.min(dur - 0.02, trim + elapsedInScene);
+        v.loop = loop;
+        if (Math.abs(v.currentTime - target) > 0.35) {
+          try {
+            v.currentTime = Math.max(0, target);
+          } catch {
+            // ignore
+          }
+        }
+        if (v.paused) {
+          void v.play().catch(() => {});
+        }
+      });
+
       renderWhiteboardFrame(ctx, width, height, project.scenes, clamped, settings, {
         voiceover: project.voiceover,
         clipVideoEl,
         clipMeta,
+        sceneVideos: sceneVideoEls,
       });
       onProgress(Math.min(1, clamped / totalSec), clamped, totalSec);
 

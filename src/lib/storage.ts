@@ -278,6 +278,22 @@ export async function deleteVideoClipBlob(projectId: string): Promise<void> {
   await deleteVoiceoverBlob(videoClipKey(projectId));
 }
 
+export function sceneVideoKey(mediaId: string): string {
+  return `scene-video:${mediaId}`;
+}
+
+export async function saveSceneMediaBlob(mediaId: string, blob: Blob): Promise<void> {
+  await saveVoiceoverBlob(sceneVideoKey(mediaId), blob);
+}
+
+export async function loadSceneMediaBlob(mediaId: string): Promise<Blob | null> {
+  return loadVoiceoverBlob(sceneVideoKey(mediaId));
+}
+
+export async function deleteSceneMediaBlob(mediaId: string): Promise<void> {
+  await deleteVoiceoverBlob(sceneVideoKey(mediaId));
+}
+
 export function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
