@@ -13,12 +13,12 @@ import {
 import { type VideoProject } from '../types';
 import { formatTime, getCanvasDimensions, getTotalDuration } from '../lib/audio';
 import {
-  exportProjectJson,
   exportScriptFile,
   exportShotListCsv,
   exportSrtCaptions,
   exportWhiteboardWebm,
 } from '../lib/exporters';
+import { exportFullProjectBackup } from '../lib/projectBackup';
 import { HelpTip } from './HelpTip';
 import { ThumbnailMakerModal } from './ThumbnailMakerModal';
 
@@ -39,6 +39,7 @@ export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportVi
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [downloadedKey, setDownloadedKey] = useState<string>('');
+  const [backingUp, setBackingUp] = useState(false);
   const [thumbOpen, setThumbOpen] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -310,22 +311,40 @@ export function ExportView({ project, audioBlob, musicBlob, clipBlob }: ExportVi
         <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-5">
           <div>
             <FileCode2 className="h-5 w-5 text-zinc-700" />
-            <h3 className="mt-3 text-base font-semibold text-zinc-900">Project Backup (.json)</h3>
+            <h3 className="mt-3 text-base font-semibold text-zinc-900">Full Project Backup</h3>
             <p className="mt-1 text-sm text-zinc-500">
-              Export your complete storyboard, vector sketches, and timing settings to move between browsers.
+              Saves your storyboard, uploaded photos, sketches, voiceover, music, and videos into one file to open on any device.
             </p>
           </div>
           <div className="mt-5">
             <button
               type="button"
-              onClick={() => {
-                exportProjectJson(project);
-                flashDownload('json');
+              disabled={backingUp}
+              onClick={async () => {
+                setErrorMsg('');
+                setBackingUp(true);
+                try {
+                  const res = await exportFullProjectBackup(project);
+                  setStatusMsg(
+                    `Saved full backup ${res.filename} (${res.mediaCount} media file(s), ${res.approxMb} MB).`
+                  );
+                  flashDownload('json');
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : 'Backup failed.');
+                } finally {
+                  setBackingUp(false);
+                }
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
             >
-              {downloadedKey === 'json' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Download className="h-3.5 w-3.5" />}
-              Download Backup (.json)
+              {backingUp ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : downloadedKey === 'json' ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {backingUp ? 'Bundling backup...' : 'Download Full Backup (.json)'}
             </button>
           </div>
         </div>

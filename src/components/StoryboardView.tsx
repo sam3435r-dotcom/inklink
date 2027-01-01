@@ -401,7 +401,11 @@ export function StoryboardView({
         void deleteSceneMediaBlob(existing.videoId);
       }
       const videoId = makeId('ovid');
-      await saveSceneMediaBlob(videoId, file);
+      const saved = await saveSceneMediaBlob(videoId, file);
+      if (!saved) {
+        setErrorMsg('Browser storage is full — could not save this overlay video. Try a smaller clip or free up space.');
+        return;
+      }
       updateScene(targetId, {
         overlayImage: {
           ...existing,
@@ -1317,7 +1321,12 @@ export function StoryboardView({
             if (prevVideoId && prevVideoId !== pendingVideo.mediaId) {
               void deleteSceneMediaBlob(prevVideoId);
             }
-            await saveSceneMediaBlob(pendingVideo.mediaId, pendingVideo.blob);
+            const saved = await saveSceneMediaBlob(pendingVideo.mediaId, pendingVideo.blob);
+            if (!saved) {
+              setErrorMsg('Browser storage is full — could not save this scene video. Try a smaller clip or free up space.');
+              setPendingVideo(null);
+              return;
+            }
             const traced = await traceImageDataUrlToDoodle(frameDataUrl, detail);
             updateScene(pendingVideoScene.id, {
               customImageDataUrl: frameDataUrl,

@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { BookmarkPlus, Copy, Plus, Search, Trash2, Upload } from 'lucide-react';
+import { BookmarkPlus, Copy, Download, Loader2, Plus, Search, Trash2, Upload } from 'lucide-react';
 import { type VideoProject } from '../types';
 import { formatTimeShort, getTotalDuration } from '../lib/audio';
+import { exportFullProjectBackup, importProjectBackupFile } from '../lib/projectBackup';
 import { DoodleSvg } from './DoodleSvg';
 
 interface ProjectsViewProps {
@@ -12,7 +13,10 @@ interface ProjectsViewProps {
   onDuplicateProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
   onSaveProjectAsTemplate: (id: string) => void;
-  onImportJson: (project: VideoProject) => void;
+  onImportJson: (
+    project: VideoProject,
+    meta?: { restoredMediaCount?: number; storageWarning?: boolean }
+  ) => void;
 }
 
 export function ProjectsView({
@@ -28,6 +32,8 @@ export function ProjectsView({
   const [query, setQuery] = useState('');
   const [nicheFilter, setNicheFilter] = useState<string>('All');
   const [importError, setImportError] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [backingUpId, setBackingUpId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const niches = useMemo(() => {
@@ -53,15 +59,29 @@ export function ProjectsView({
     e.target.value = '';
     if (!file) return;
     setImportError('');
+    setImporting(true);
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as VideoProject;
-      if (!parsed || typeof parsed.title !== 'string' || !Array.isArray(parsed.scenes)) {
-        throw new Error('Invalid project file format.');
-      }
-      onImportJson(parsed);
+      const result = await importProjectBackupFile(file);
+      onImportJson(result.project, {
+        restoredMediaCount: result.restoredMediaCount,
+        storageWarning: result.storageWarning,
+      });
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : 'Could not import project JSON.');
+      setImportError(err instanceof Error ? err.message : 'Could not import project backup.');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleBackupProject = async (project: VideoProject) => {
+    setImportError('');
+    setBackingUpId(project.id);
+    try {
+      await exportFullProjectBackup(project);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Could not create backup.');
+    } finally {
+      setBackingUpId(null);
     }
   };
 
@@ -88,11 +108,12 @@ export function ProjectsView({
           />
           <button
             type="button"
+            disabled={importing}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
+            className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50"
           >
-            <Upload className="h-4 w-4" />
-            Import JSON
+            {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            Import Backup
           </button>
           <button
             type="button"
@@ -215,6 +236,20 @@ export function ProjectsView({
                     </span>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={backingUpId === project.id}
+                        onClick={() => void handleBackupProject(project)}
+                        className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50"
+                        title="Download full backup (with photos, audio & videos)"
+                        aria-label={`Backup ${project.title}`}
+                      >
+                        {backingUpId === project.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                       <button
                         type="button"
                         onClick={() => onSaveProjectAsTemplate(project.id)}

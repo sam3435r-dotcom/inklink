@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   type BackgroundMusicMeta,
   type CustomTemplate,
@@ -32,18 +33,22 @@ import {
   deleteTemplateVoiceoverBlob,
   deleteVideoClipBlob,
   deleteVoiceoverBlob,
+  hasIdbBackupFlag,
   loadActiveProjectId,
   loadCustomTemplates,
+  loadCustomTemplatesFromIdb,
   loadMusicBlob,
   loadProjects,
-  loadProjectsFromIdb,
+  loadProjectsFromIdbDetailed,
   loadRawVoiceoverBlob,
   loadTemplateVoiceoverBlob,
   loadVideoClipBlob,
   loadVoiceoverBlob,
   makeId,
+  requestPersistentStorage,
   saveActiveProjectId,
   saveCustomTemplates,
+  saveCustomTemplatesToIdb,
   saveMusicBlob,
   saveProjects,
   saveProjectsToIdb,
@@ -59,6 +64,14 @@ import { PreviewView } from './components/PreviewView';
 import { ExportView } from './components/ExportView';
 import { NewVideoModal } from './components/NewVideoModal';
 import { SaveTemplateModal } from './components/SaveTemplateModal';
+import { auth, signInWithGoogle, signOutUser } from './lib/firebase';
+import {
+  deleteCloudProject,
+  loadAllCloudProjects,
+  syncProjectToCloud,
+  upsertUserProfile,
+} from './lib/cloudSync';
+import { CloudSyncButton, type CloudSyncState } from './components/CloudSyncButton';
 import { GlobalTooltip } from './components/GlobalTooltip';
 
 const NAV_ITEMS: Array<{ id: StudioView; label: string }> = [
@@ -83,6 +96,19 @@ export default function App() {
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [saveTemplateProjectId, setSaveTemplateProjectId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState('');
+
+  // Cloud auth & cross-device sync state
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>('idle');
+  const [cloudError, setCloudError] = useState('');
+  const [skippedLargeCount, setSkippedLargeCount] = useState(0);
+  const [mediaRefreshTick, setMediaRefreshTick] = useState(0);
+  const cloudInitializedUidRef = useRef<string | null>(null);
+  const uploadedAssetCacheRef = useRef<Set<string>>(new Set());
+  const lastSyncedUpdatedAtRef = useRef<Map<string, number>>(new Map());
+  const syncTimerRef = useRef<number | null>(null);
+  const syncingRef = useRef(false);
 
   // Voiceover audio state (loaded from IndexedDB per active project)
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
@@ -134,20 +160,56 @@ export default function App() {
 
   // Hydrate full projects (including all uploaded images & traced sketches) from IndexedDB on mount
   const initialProjectsRef = useRef(projects);
+  const idbReadFailedRef = useRef(false);
+  const latestProjectsRef = useRef(projects);
+  latestProjectsRef.current = projects;
+  const [templatesHydrated, setTemplatesHydrated] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const idbProjects = await loadProjectsFromIdb();
-      if (cancelled) return;
-      if (idbProjects && idbProjects.length > 0 && !editedBeforeHydrateRef.current) {
-        setProjects(idbProjects);
-        setActiveProjectId((prev) =>
-          idbProjects.some((p) => p.id === prev) ? prev : loadActiveProjectId(idbProjects)
-        );
-      } else {
-        // Seed IndexedDB from existing localStorage projects on first upgrade
-        await saveProjectsToIdb(projects);
+      void requestPersistentStorage();
+
+      // Retry once on transient IndexedDB read errors before giving up
+      let idbRes = await loadProjectsFromIdbDetailed();
+      if (idbRes.status === 'error' && !cancelled) {
+        await new Promise((r) => setTimeout(r, 250));
+        idbRes = await loadProjectsFromIdbDetailed();
       }
+      if (cancelled) return;
+
+      if (idbRes.status === 'ok') {
+        idbReadFailedRef.current = false;
+        if (!editedBeforeHydrateRef.current) {
+          setProjects(idbRes.data);
+          setActiveProjectId((prev) =>
+            idbRes.data.some((p) => p.id === prev) ? prev : loadActiveProjectId(idbRes.data)
+          );
+        }
+      } else if (idbRes.status === 'empty') {
+        if (!hasIdbBackupFlag()) {
+          // Truly first visit — seed IndexedDB from initial localStorage projects
+          await saveProjectsToIdb(latestProjectsRef.current);
+        } else {
+          // Guard against accidental wipe if browser evicted IndexedDB
+          setToastMsg('Saved browser uploads could not be found — import a backup to restore.');
+        }
+      } else {
+        // NEVER overwrite IndexedDB with slimmed localStorage fallback on a read error
+        idbReadFailedRef.current = true;
+        setToastMsg('Browser storage was busy — refresh before making changes to keep uploads safe.');
+      }
+
+      const tplRes = await loadCustomTemplatesFromIdb();
+      if (!cancelled) {
+        if (tplRes.status === 'ok') {
+          setCustomTemplates(tplRes.data);
+        } else if (tplRes.status === 'empty' && customTemplates.length > 0) {
+          await saveCustomTemplatesToIdb(customTemplates);
+        }
+        setTemplatesHydrated(true);
+      }
+
       setProjectsHydrated(true);
     })();
     return () => {
@@ -164,6 +226,7 @@ export default function App() {
       }
       return;
     }
+    if (idbReadFailedRef.current) return;
     saveProjects(projects);
     void saveProjectsToIdb(projects).then((ok) => {
       if (!ok) {
@@ -173,25 +236,42 @@ export default function App() {
   }, [projects, projectsHydrated]);
 
   useEffect(() => {
+    const flush = () => {
+      if (projectsHydrated && !idbReadFailedRef.current) {
+        void saveProjectsToIdb(latestProjectsRef.current);
+      }
+    };
+    window.addEventListener('pagehide', flush);
+    return () => window.removeEventListener('pagehide', flush);
+  }, [projectsHydrated]);
+
+  useEffect(() => {
+    if (!templatesHydrated) return;
     saveCustomTemplates(customTemplates);
-  }, [customTemplates]);
+    void saveCustomTemplatesToIdb(customTemplates);
+  }, [customTemplates, templatesHydrated]);
 
   useEffect(() => {
     if (activeProjectId) saveActiveProjectId(activeProjectId);
   }, [activeProjectId]);
 
   // Load persisted voiceover, background music & external video clip blobs when switching active project
+  const prevActiveProjectIdRef = useRef<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     let createdVoUrl: string | null = null;
     let createdMusicUrl: string | null = null;
     let createdClipUrl: string | null = null;
-    setIsPlaying(false);
-    setCurrentTime(0);
-    setPastScenes([]);
-    setFutureScenes([]);
-    stopDraftSpeech();
-    spokenSceneIdxRef.current = -1;
+    const projectChanged = prevActiveProjectIdRef.current !== activeProjectId;
+    prevActiveProjectIdRef.current = activeProjectId;
+    if (projectChanged) {
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setPastScenes([]);
+      setFutureScenes([]);
+      stopDraftSpeech();
+      spokenSceneIdxRef.current = -1;
+    }
 
     void (async () => {
       const [voBlob, bgBlob, vidBlob] = await Promise.all([
@@ -232,7 +312,180 @@ export default function App() {
       if (createdMusicUrl) URL.revokeObjectURL(createdMusicUrl);
       if (createdClipUrl) URL.revokeObjectURL(createdClipUrl);
     };
-  }, [activeProjectId]);
+  }, [activeProjectId, mediaRefreshTick]);
+
+  // Listen to Firebase Auth state (Google Sign-In)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCloudUser(user);
+      setAuthReady(true);
+      if (!user) {
+        cloudInitializedUidRef.current = null;
+        uploadedAssetCacheRef.current.clear();
+        lastSyncedUpdatedAtRef.current.clear();
+        setCloudSyncState('idle');
+        setCloudError('');
+        setSkippedLargeCount(0);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  const runCloudPullAndMerge = useCallback(async (user: User, announce = false) => {
+    if (syncingRef.current) return;
+    syncingRef.current = true;
+    setCloudSyncState('syncing');
+    setCloudError('');
+    try {
+      await upsertUserProfile(user);
+      const cloudProjects = await loadAllCloudProjects(user.uid);
+      const localNow = latestProjectsRef.current;
+
+      const byId = new Map<string, VideoProject>();
+      for (const lp of localNow) {
+        byId.set(lp.id, lp);
+      }
+      const toPush: VideoProject[] = [];
+
+      for (const cp of cloudProjects) {
+        const localMatch = byId.get(cp.id);
+        if (!localMatch || cp.updatedAt > localMatch.updatedAt) {
+          byId.set(cp.id, cp);
+          lastSyncedUpdatedAtRef.current.set(cp.id, cp.updatedAt);
+        } else if (localMatch.updatedAt > cp.updatedAt) {
+          toPush.push(localMatch);
+        } else {
+          lastSyncedUpdatedAtRef.current.set(cp.id, cp.updatedAt);
+        }
+      }
+
+      for (const lp of localNow) {
+        if (!cloudProjects.some((cp) => cp.id === lp.id)) {
+          toPush.push(lp);
+        }
+      }
+
+      const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+      if (merged.length > 0) {
+        setProjects(merged);
+        setActiveProjectId((prev) => (merged.some((p) => p.id === prev) ? prev : merged[0].id));
+      }
+
+      const skippedAll = new Set<string>();
+      for (const proj of toPush) {
+        const res = await syncProjectToCloud(user.uid, proj, uploadedAssetCacheRef.current);
+        lastSyncedUpdatedAtRef.current.set(proj.id, proj.updatedAt);
+        res.skippedLargeMedia.forEach((m) => skippedAll.add(m));
+      }
+
+      setSkippedLargeCount(skippedAll.size);
+      setMediaRefreshTick((t) => t + 1);
+      setCloudSyncState('synced');
+      if (announce) {
+        showToast(
+          cloudProjects.length > 0
+            ? `Synced ${merged.length} project(s) across your devices.`
+            : 'All projects backed up to your Google account.'
+        );
+      }
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : 'Cloud sync failed.';
+      let friendly = 'Cloud sync paused. Your work is still saved in this browser.';
+      if (raw.toLowerCase().includes('quota')) {
+        friendly = 'Daily free cloud quota reached — resets tomorrow. Local browser save still works.';
+      } else if (raw.toLowerCase().includes('permission')) {
+        friendly = 'Please sign in with a verified Google account to sync.';
+      }
+      setCloudError(friendly);
+      setCloudSyncState('error');
+      if (announce) showToast(friendly);
+    } finally {
+      syncingRef.current = false;
+    }
+  }, []);
+
+  // Automatically pull & merge cloud projects once signed in and local IDB is hydrated
+  useEffect(() => {
+    if (!authReady || !cloudUser || !projectsHydrated) return;
+    if (cloudInitializedUidRef.current === cloudUser.uid) return;
+    cloudInitializedUidRef.current = cloudUser.uid;
+    void runCloudPullAndMerge(cloudUser, true);
+  }, [authReady, cloudUser, projectsHydrated, runCloudPullAndMerge]);
+
+  // Debounced push of changed projects only (quota-efficient)
+  useEffect(() => {
+    if (!authReady || !cloudUser || !projectsHydrated) return;
+    if (cloudInitializedUidRef.current !== cloudUser.uid) return;
+
+    const dirty = projects.filter(
+      (p) => lastSyncedUpdatedAtRef.current.get(p.id) !== p.updatedAt
+    );
+    if (dirty.length === 0) return;
+
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => {
+      if (syncingRef.current) return;
+      syncingRef.current = true;
+      setCloudSyncState('syncing');
+      setCloudError('');
+      void (async () => {
+        try {
+          const skippedAll = new Set<string>();
+          for (const proj of dirty) {
+            const res = await syncProjectToCloud(
+              cloudUser.uid,
+              proj,
+              uploadedAssetCacheRef.current
+            );
+            lastSyncedUpdatedAtRef.current.set(proj.id, proj.updatedAt);
+            res.skippedLargeMedia.forEach((m) => skippedAll.add(m));
+          }
+          setSkippedLargeCount(skippedAll.size);
+          setCloudSyncState('synced');
+        } catch (err) {
+          const raw = err instanceof Error ? err.message : '';
+          setCloudError(
+            raw.toLowerCase().includes('quota')
+              ? 'Daily free cloud quota reached — resets tomorrow. Local browser save still works.'
+              : 'Could not sync latest changes right now.'
+          );
+          setCloudSyncState('error');
+        } finally {
+          syncingRef.current = false;
+        }
+      })();
+    }, 2500);
+
+    return () => {
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    };
+  }, [projects, authReady, cloudUser, projectsHydrated]);
+
+  const handleCloudSignIn = useCallback(async () => {
+    try {
+      setCloudError('');
+      await signInWithGoogle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('popup-closed-by-user')) {
+        showToast('Could not sign in with Google. Please allow popups and try again.');
+      }
+    }
+  }, []);
+
+  const handleCloudSignOut = useCallback(async () => {
+    try {
+      await signOutUser();
+      showToast('Signed out — local projects remain saved in this browser.');
+    } catch {
+      showToast('Could not sign out right now.');
+    }
+  }, []);
+
+  const handleCloudSyncNow = useCallback(() => {
+    if (!cloudUser) return;
+    void runCloudPullAndMerge(cloudUser, true);
+  }, [cloudUser, runCloudPullAndMerge]);
 
   // Populate browser Speech Synthesis voices list
   useEffect(() => {
@@ -507,7 +760,10 @@ export default function App() {
   const handleAttachMusic = useCallback(
     async (blob: Blob, fileName: string, duration: number) => {
       if (!activeProject) return;
-      await saveMusicBlob(activeProject.id, blob);
+      const saved = await saveMusicBlob(activeProject.id, blob);
+      if (!saved) {
+        showToast('Warning: browser storage is full — music may not persist after reload.');
+      }
       if (musicUrl) URL.revokeObjectURL(musicUrl);
       const nextUrl = URL.createObjectURL(blob);
       setMusicBlob(blob);
@@ -529,7 +785,7 @@ export default function App() {
         },
         updatedAt: Date.now(),
       });
-      showToast(`Added music bed: ${fileName}`);
+      if (saved) showToast(`Added music bed: ${fileName}`);
     },
     [activeProject, musicUrl]
   );
@@ -558,7 +814,10 @@ export default function App() {
   const handleAttachVideoClip = useCallback(
     async (blob: Blob, fileName: string, duration: number) => {
       if (!activeProject) return;
-      await saveVideoClipBlob(activeProject.id, blob);
+      const saved = await saveVideoClipBlob(activeProject.id, blob);
+      if (!saved) {
+        showToast('Warning: browser storage is full — video clip may not persist after reload.');
+      }
       if (clipUrl) URL.revokeObjectURL(clipUrl);
       const nextUrl = URL.createObjectURL(blob);
       setClipBlob(blob);
@@ -585,7 +844,9 @@ export default function App() {
         },
         updatedAt: Date.now(),
       });
-      showToast(`Attached clip "${fileName}" synced to ${targetScene ? targetScene.title : 'timeline'}`);
+      if (saved) {
+        showToast(`Attached clip "${fileName}" synced to ${targetScene ? targetScene.title : 'timeline'}`);
+      }
     },
     [activeProject, clipUrl, currentTime, totalDuration]
   );
@@ -708,10 +969,13 @@ export default function App() {
       nextScenes?: Scene[]
     ) => {
       if (!activeProject) return;
-      await Promise.all([
+      const [voOk, rawOk] = await Promise.all([
         saveVoiceoverBlob(activeProject.id, blob),
         saveRawVoiceoverBlob(activeProject.id, blob),
       ]);
+      if (!voOk || !rawOk) {
+        showToast('Warning: browser storage is full — voiceover may not persist after reload.');
+      }
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       const nextUrl = URL.createObjectURL(blob);
       setAudioBlob(blob);
@@ -728,7 +992,7 @@ export default function App() {
           mimeType: blob.type || 'audio/mpeg',
           duration,
           peaks,
-          hasRawBackup: true,
+          hasRawBackup: rawOk,
           tune: undefined,
           updatedAt: Date.now(),
         },
@@ -738,11 +1002,13 @@ export default function App() {
         },
         updatedAt: Date.now(),
       });
-      showToast(
-        nextScenes
-          ? 'Caption recordings merged & synced to your voice'
-          : 'Voiceover attached · Every scene synced to your voice seconds'
-      );
+      if (voOk && rawOk) {
+        showToast(
+          nextScenes
+            ? 'Caption recordings merged & synced to your voice'
+            : 'Voiceover attached · Every scene synced to your voice seconds'
+        );
+      }
     },
     [activeProject, audioUrl, updateActiveProject]
   );
@@ -862,6 +1128,10 @@ export default function App() {
     void deleteRawVoiceoverBlob(id);
     void deleteMusicBlob(id);
     void deleteVideoClipBlob(id);
+    lastSyncedUpdatedAtRef.current.delete(id);
+    if (cloudUser) {
+      void deleteCloudProject(cloudUser.uid, id).catch(() => {});
+    }
     setProjects((prev) => {
       const next = prev.filter((p) => p.id !== id);
       if (id === activeProjectId && next[0]) {
@@ -871,19 +1141,20 @@ export default function App() {
     });
   };
 
-  const handleImportJson = (imported: VideoProject) => {
-    const now = Date.now();
-    const clean: VideoProject = {
-      ...imported,
-      id: makeId('proj'),
-      voiceover: undefined,
-      scenes: imported.scenes.map((s) => ({ ...s, id: makeId('scene') })),
-      createdAt: now,
-      updatedAt: now,
-    };
-    setProjects((prev) => [clean, ...prev]);
-    setActiveProjectId(clean.id);
+  const handleImportJson = (
+    imported: VideoProject,
+    meta?: { restoredMediaCount?: number; storageWarning?: boolean }
+  ) => {
+    setProjects((prev) => [imported, ...prev]);
+    setActiveProjectId(imported.id);
     setView('storyboard');
+    if (meta?.storageWarning) {
+      showToast('Imported project, but some media could not fit in browser storage.');
+    } else if (meta?.restoredMediaCount && meta.restoredMediaCount > 0) {
+      showToast(`Restored "${imported.title}" with ${meta.restoredMediaCount} uploaded media file(s).`);
+    } else {
+      showToast(`Imported "${imported.title}"`);
+    }
   };
 
   const handleJumpToPreview = (time: number) => {
@@ -1081,14 +1352,26 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary CTA */}
-          <button
-            type="button"
-            onClick={() => setNewModalOpen(true)}
-            className="whitespace-nowrap shrink-0 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-          >
-            New Video
-          </button>
+          {/* Zone 3: Cloud sync + 1 primary CTA */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <CloudSyncButton
+              user={cloudUser}
+              authReady={authReady}
+              syncState={cloudSyncState}
+              lastError={cloudError}
+              skippedLargeCount={skippedLargeCount}
+              onSignIn={handleCloudSignIn}
+              onSignOut={handleCloudSignOut}
+              onSyncNow={handleCloudSyncNow}
+            />
+            <button
+              type="button"
+              onClick={() => setNewModalOpen(true)}
+              className="whitespace-nowrap shrink-0 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+            >
+              New Video
+            </button>
+          </div>
         </div>
       </header>
 
